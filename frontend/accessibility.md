@@ -1,7 +1,7 @@
 # Accessibility Skill
 
 ## Purpose
-This skill defines how every UI in this application is built to be accessible. The standard is WCAG 2.1 AA — not aspirational, not optional. Every component, every interaction, every piece of dynamic content must meet it. Accessibility is not a feature added at the end — it is a constraint applied from the first line of markup.
+This skill defines how every UI in this application is built to be accessible. The standard is WCAG 2.2 AA — not aspirational, not optional. Every component, every interaction, every piece of dynamic content must meet it. Accessibility is not a feature added at the end — it is a constraint applied from the first line of markup.
 
 ---
 
@@ -546,7 +546,7 @@ export function ToastAnnouncer({ message }: { message: string | null }) {
 
 ## Part 7 — Colour and Contrast
 
-Minimum contrast ratios (WCAG 2.1 AA):
+Minimum contrast ratios (WCAG 2.2 AA):
 - **Normal text** (< 18pt): 4.5:1
 - **Large text** (≥ 18pt bold or ≥ 24pt): 3:1
 - **UI components** (borders, icons): 3:1
@@ -1118,3 +1118,14 @@ Before marking any component or feature complete:
 - [ ] `axe` test on every component in test suite — zero violations
 - [ ] Manual keyboard navigation test on every new interaction
 - [ ] E2E keyboard test for critical flows
+
+## WCAG 2.2 additions — mandatory for the recommended AA baseline
+
+- Focused controls must not be entirely obscured by sticky headers, dialogs or banners (2.4.11).
+- Provide single-pointer alternatives to drag gestures unless essential (2.5.7).
+- Meet 24 × 24 CSS pixel minimum target-size or a documented exception (2.5.8).
+- Keep help mechanisms in consistent order (3.2.6); avoid redundant entry in the same process (3.3.7).
+- Support password managers and paste; do not require cognitive tests without an allowed alternative (3.3.8).
+- Verify at zoom, with keyboard only, and with representative screen readers. Automated axe results alone do not prove conformance.
+
+Reference: [WCAG 2.2](https://www.w3.org/TR/WCAG22/).

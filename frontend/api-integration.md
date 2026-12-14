@@ -22,85 +22,22 @@ Component
 
 ## Layer 1 — The API Client
 
-One axios instance for the entire app. All configuration lives here.
+Prefer a same-origin BFF or same-origin API. A browser-scoped client can send HttpOnly session cookies; it cannot read them. The server must enforce authentication, authorization, CSRF checks and an explicit origin policy. If the API is cross-origin, configure both the exact permitted origin and credentials, and verify cookie policies. Do not forward browser cookies to arbitrary URLs.
 
-```tsx
-// src/lib/api-client.ts
-import axios, {
-  type AxiosError,
-  type AxiosRequestConfig,
-  type AxiosResponse,
-} from "axios"
+```ts
+// src/lib/api-client.ts — browser client only
+import axios from "axios"
 
-import { env } from "@/config/env"
-
-// Better Auth stores tokens in HttpOnly cookies — no localStorage, no manual token reads.
-// withCredentials: true is all that is needed for auth headers to flow on every request.
 export const apiClient = axios.create({
-  baseURL: env.NEXT_PUBLIC_API_URL,
-  headers: { "Content-Type": "application/json" },
+  baseURL: "/api",
   timeout: 15_000,
-  withCredentials: true,  // HttpOnly auth cookies sent automatically on every request
+  withCredentials: true,
 })
-
-// ── Response interceptor ─────────────────────────────────────────────────────
-
-let isRefreshing = false
-let refreshQueue: Array<() => void> = []
-
-function processQueue() {
-  refreshQueue.forEach((resolve) => resolve())
-  refreshQueue = []
-}
-
-apiClient.interceptors.response.use(
-  (response: AxiosResponse) => response,
-  async (error: AxiosError) => {
-    const original = error.config as AxiosRequestConfig & { _retry?: boolean }
-
-    // 401 → attempt token refresh once (Better Auth refreshes via HttpOnly cookie)
-    if (error.response?.status === 401 && !original._retry) {
-      // If already refreshing, queue this request until the refresh completes
-      if (isRefreshing) {
-        return new Promise((resolve) => {
-          refreshQueue.push(() => resolve(apiClient(original)))
-        })
-      }
-
-      original._retry = true
-      isRefreshing = true
-
-      try {
-        // Refresh endpoint reads the HttpOnly refresh cookie — no body token needed
-        await axios.post(
-          `${env.NEXT_PUBLIC_API_URL}/auth/refresh`,
-          {},
-          { withCredentials: true },
-        )
-
-        processQueue()
-        return apiClient(original)
-      } catch {
-        processQueue()
-        if (typeof window !== "undefined") {
-          window.location.href = "/login"
-        }
-        return Promise.reject(error)
-      } finally {
-        isRefreshing = false
-      }
-    }
-
-    return Promise.reject(error)
-  },
-)
 ```
 
-**API client rules:**
-1. Single instance — never create a second `axios.create()` for a different purpose
-2. `withCredentials: true` is the only auth config needed — Better Auth uses HttpOnly cookies, never localStorage
-3. Refresh queue prevents simultaneous 401s from triggering multiple refresh attempts
-4. Timeout set at 15 seconds — adjust per endpoint in the feature function if needed
+No automatic generic refresh for Better Auth. Its SDK manages its own session. For a custom API, implement refresh only against the documented contract in [authentication-patterns.md](authentication-patterns.md). Use one in-flight refresh per browser context, reject all waiting requests on failure, mark each original request before waiting, exclude authentication endpoints and honor cancellation. Coordinate refresh across tabs on the server. A 401 is not permission to replay a non-idempotent mutation. Preserve genuine network errors and avoid unbounded retry loops.
+
+Use request-scoped server clients and allowlisted destinations for SSR; never mutate global headers with a user's credential. Use AbortSignal and request deadlines. Let the browser set multipart Content-Type boundaries. Preserve existing application-specific response/error handling.
 
 ---
 

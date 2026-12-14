@@ -419,3 +419,8 @@ All `createPresignedPost`, `PutObjectCommand`, `DeleteObjectCommand` calls work 
 - [ ] Delete action removes from storage before nulling DB field
 - [ ] Storage keys use user-scoped paths, not predictable names
 - [ ] Presigned URL has `content-length-range` condition
+
+
+## Mandatory upload contract (supersedes illustrative public-URL examples)
+
+Use the backend upload-intent contract, not client-generated storage keys or public URLs. Presign only an opaque server-issued key in private quarantine; enforce size and content constraints supported by the provider. After upload, call authenticated finalize with the intent ID and wait for verified status; a storage 2xx is not availability. Use an authorized application download URL or short-lived signed GET. Never trust browser MIME metadata or return raw private bucket URLs. R2 and S3 signing capabilities differ: verify against the target provider. Delete by authorized ID, commit a tombstone and schedule durable storage cleanup. Cover cancellation, retries, scan failures, replay and cross-tenant access.

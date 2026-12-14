@@ -1,6 +1,6 @@
 # FastAPI — Database Setup & Patterns
 
-Async database configuration for SQLAlchemy 2.0 (PostgreSQL), Beanie/Motor (MongoDB), and Redis. Run the **Intake** first.
+Async database configuration for SQLAlchemy 2.0 (PostgreSQL), Beanie/PyMongo Async (MongoDB), and Redis. Run the **Intake** first.
 
 ---
 
@@ -105,7 +105,7 @@ async def get_read_db() -> AsyncGenerator[AsyncSession, None]:
         # read sessions don't commit
 ```
 
-Inject `get_read_db` for GET endpoints and `get_db` for POST/PUT/PATCH/DELETE.
+Route reads by consistency requirements, not HTTP verb: authorization, immediate post-write reads and invariants may require primary. Use replicas only for lag-tolerant read-only operations.
 
 ---
 
@@ -152,7 +152,7 @@ await session.refresh(obj)  # re-read from DB to get server defaults
 await session.commit()  # only call directly when managing transactions manually
 ```
 
-**Rule:** Repositories call `flush()` and `refresh()` after writes. They never call `commit()`. The session lifecycle belongs to the request layer (`get_db`).
+**Rule:** Repositories call `flush()` and `refresh()` after writes. They never call `commit()`. Transaction ownership belongs to an explicit unit of work or function-scoped get_db dependency; never commit after sending success.
 
 ### Savepoints (nested transactions)
 
@@ -219,27 +219,27 @@ from app.features.orders.model import Order        # noqa: F401
 
 ---
 
-## Part 4 — [MONGO] Motor + Beanie
+## Part 4 — [MONGO] PyMongo Async + Beanie
 
 ### Installation
 
 ```bash
-uv add motor beanie
+uv add pymongo beanie  # verify compatible Beanie release
 ```
 
 ### app/core/database.py [MONGO]
 
 ```python
-from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import AsyncMongoClient
 from beanie import init_beanie
 from app.core.config import settings
 
-_client: AsyncIOMotorClient | None = None
+_client: AsyncMongoClient | None = None
 
 
 async def connect_db(document_models: list) -> None:
     global _client
-    _client = AsyncIOMotorClient(
+    _client = AsyncMongoClient(
         settings.mongodb_url,
         maxPoolSize=20,
         minPoolSize=5,
@@ -252,7 +252,7 @@ async def connect_db(document_models: list) -> None:
 
 async def close_db() -> None:
     if _client is not None:
-        _client.close()
+        await _client.close()
 ```
 
 ### Register in lifespan (app/main.py) [MONGO]
@@ -381,9 +381,8 @@ data = json.loads(raw) if raw else None
 await redis.delete("user:123:profile")
 
 # Delete by pattern (use sparingly — O(N) scan)
-keys = await redis.keys("user:123:*")
-if keys:
-    await redis.delete(*keys)
+async for key in redis.scan_iter(match="user:123:*", count=100):
+    await redis.unlink(key)  # non-atomic best-effort cache cleanup, not security revocation
 
 # Atomic increment (rate limiting, counters)
 count = await redis.incr("rate_limit:192.168.1.1")
@@ -429,7 +428,7 @@ from sqlalchemy import text
 
 @app.get("/health")
 async def health(
-    db: Annotated[AsyncSession, Depends(get_db)],           # [PG]
+    db: Annotated[AsyncSession, Depends(get_db, scope="function")],           # [PG]
     redis: Annotated[aioredis.Redis, Depends(get_redis)],   # [REDIS]
 ) -> dict:
     import logging
@@ -557,3 +556,7 @@ DATABASE_URL = "postgresql+asyncpg://user:pass@localhost/db"
 - [ ] `/health` returns `{"status": "ok"}` when DB and Redis are reachable
 - [ ] `engine.dispose()` called in lifespan shutdown `[PG]`
 - [ ] `uv run ruff check app/` and `uv run mypy app/` pass
+
+## Production transaction and capacity gate
+
+Use a single unit-of-work owner and commit before success (FastAPI ≥0.121.0: Depends(get_db, scope="function"), or explicit service commit). Roll back on exceptions and test late failures. Repositories flush but never roll back the entire caller transaction to handle an expected unique collision; use ON CONFLICT or savepoints. One AsyncSession per concurrent task. Set pool_size, max_overflow and pool_timeout using a total replica × process × (pool + overflow) budget, including workers, migrations and failover headroom. Validate read consistency, isolation levels, lock ordering and retryable serialization/deadlock errors. Use expand-contract migrations and rehearse backup restore/PITR. Motor is deprecated; use PyMongo Async and compatible Beanie. [SQLAlchemy async](https://docs.sqlalchemy.org/en/20/orm/extensions/asyncio.html), [MongoDB migration](https://www.mongodb.com/docs/languages/python/pymongo-driver/current/reference/migration/).

@@ -122,22 +122,23 @@ async def send_email(ctx: dict, to: str, subject: str, body: str) -> None:
 
 
 async def process_file(ctx: dict, file_key: str, user_id: str) -> dict:
-    db: AsyncSession = ctx["db"]
     logger.info("task_process_file", file_key=file_key, user_id=user_id)
-    # Heavy processing — ctx["db"] is a fresh session per worker startup
-    result = {"processed": True, "key": file_key}
+    async with ctx["session_factory"]() as db:
+        async with db.begin():
+            # Perform bounded DB work; keep slow external I/O outside the transaction.
+            result = {"processed": True, "key": file_key}
     return result
 
 
 # --- Worker lifecycle ---
 
 async def startup(ctx: dict) -> None:
-    ctx["db"] = AsyncSessionFactory()
+    ctx["session_factory"] = AsyncSessionFactory  # share factory, never session
     logger.info("arq_worker_started")
 
 
 async def shutdown(ctx: dict) -> None:
-    await ctx["db"].close()
+    # Close worker-owned engine/clients here; per-job sessions close in context managers.
     logger.info("arq_worker_stopped")
 
 
@@ -365,26 +366,13 @@ uv run arq app.workers.tasks.WorkerSettings
 
 ---
 
-## Step 9 — Idempotency pattern
+## Step 9 — Durable idempotency and recovery
 
-All tasks that write to the DB or call external APIs must be idempotent (safe to run multiple times):
+A Redis SET NX EX lock is only a temporary lease; it cannot prove successful completion. A crash after acquiring it can suppress retries; a crash after an external side effect can cause duplication. Use a durable operation ID and unique database constraint, transactional inbox/outbox and explicit job state (pending, running, succeeded, retryable, dead-letter). Insert the business change and outbox event in the same transaction; publish after commit with recoverable claims and bounded leases. Never acknowledge completion before durable state is committed.
 
-```python
-async def send_verification_email(ctx: dict, user_id: str) -> None:
-    redis = await get_redis()
-    lock_key = f"task_lock:verification_email:{user_id}"
+For external side effects, reuse a provider-supported idempotency key across retries; if the provider does not support it, document reconciliation and uncertain outcomes. Use ownership tokens/fencing for renewable leases; release only your own lease. Recover expired leases, bound concurrency, use exponential backoff with jitter and a retry budget. Avoid promises of exactly-once external effects. Test crash before/after send, concurrent redelivery, lost acknowledgments and provider timeout.
 
-    # Atomic idempotency lock — SET NX EX in one command prevents TOCTOU race
-    acquired = await redis.set(lock_key, "1", nx=True, ex=600)
-    if not acquired:
-        logger.info("task_skipped_already_done", user_id=user_id)
-        return
-
-    # Do the work
-    db: AsyncSession = ctx["db"]
-    user = await UserRepository(db).get_by_id(uuid.UUID(user_id))
-    await email_client.send(to=user.email, subject="Verify your email", body="...")
-```
+Use per-job database sessions. Do not pass an ORM object or request session into a job. For a queue producer coupled to a database write, replace the illustrative immediate enqueue with an outbox. Evaluate ARQ/Celery or a durable workflow engine by recovery requirements and maintenance status.
 
 ---
 
@@ -433,12 +421,12 @@ async def process_image(ctx, path):
 
 - [ ] `[BG_SIMPLE]` `BackgroundTasks` used only for non-critical, fast, fire-and-forget work
 - [ ] `[BG_ARQ]` ARQ pool created as singleton — not reconnected per request
-- [ ] `[BG_ARQ]` Worker `startup`/`shutdown` hooks create/close DB session and Redis pool
+- [ ] `[BG_ARQ]` Worker hooks own shared factory/pool; every job creates and closes its own session
 - [ ] `[BG_ARQ]` `max_tries = 3` configured — tasks retry on failure
 - [ ] `[BG_ARQ]` Worker runs as separate Docker Compose service
 - [ ] `[BG_CELERY]` `task_acks_late = True` — prevents job loss on worker crash
 - [ ] `[CRON]` Scheduled tasks use UTC times
 - [ ] All DB-writing tasks are idempotent — safe to run multiple times
-- [ ] No DB session shared between request lifecycle and background task
+- [ ] No DB session shared between requests, jobs or concurrent tasks
 - [ ] CPU-bound work uses `run_in_executor` — does not block the event loop
 - [ ] `[PROGRESS]` Enqueue returns `job_id` with 202 status — client polls for result

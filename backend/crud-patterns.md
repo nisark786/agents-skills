@@ -109,15 +109,20 @@ class BaseRepository(Generic[ModelT]):
         instance = result.scalar_one_or_none()
         if instance:
             return instance, False
-        create_kwargs = {**kwargs, **(defaults or {})}
+        create_kwargs = {**(defaults or {}), **kwargs}
         try:
-            instance = await self.create(**create_kwargs)
+            async with self._db.begin_nested():  # savepoint, preserves caller transaction
+                instance = await self.create(**create_kwargs)
             return instance, True
         except IntegrityError:
-            # Another request inserted between our SELECT and INSERT — re-fetch
-            await self._db.rollback()
+            # Only treat the expected unique constraint as a collision; unrelated
+            # integrity failures must propagate. Implement dialect-specific constraint
+            # classification before using this generic helper in production.
             result = await self._db.execute(select(self.model).where(*conditions))
-            return result.scalar_one(), False
+            existing = result.scalar_one_or_none()
+            if existing is None:
+                raise
+            return existing, False
 ```
 
 **Rules:**
@@ -509,3 +514,7 @@ comments: Mapped[list["Comment"]] = relationship(
 - [ ] `[SOFT]` `deleted_at` indexed — queries filtering soft-deleted rows are fast
 - [ ] `[MONGO]` Documents registered in `init_beanie()` call in lifespan
 - [ ] Bulk operations used for >100 records — not individual ORM creates in a loop
+
+## Integrity and pagination gate
+
+Prefer PostgreSQL INSERT ... ON CONFLICT on a specific unique constraint for get-or-create. The savepoint example assumes READ COMMITTED and must classify the expected constraint before treating an IntegrityError as a duplicate; at stricter isolation retry the whole unit of work when appropriate. Use tenant/ownership predicates on every CRUD path, including counts, exports and soft deletes. Validate filter/sort allowlists; use deterministic keyset ordering including a unique tie-breaker, signed or validated cursor bounds, and maximum page sizes. Test race conditions, rollback of prior changes, cross-tenant access and duplicate ordering keys.

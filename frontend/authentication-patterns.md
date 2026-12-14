@@ -7,42 +7,24 @@ This skill defines how authentication is built, enforced, and managed across the
 
 ## Auth Architecture Overview
 
-```
-Request
-  │
-  ├── Middleware (edge)           ← First gate: redirect unauth users before anything renders
-  │     └── reads access_token cookie
-  │
-  ├── App Layout (server)         ← Second gate: validate session, redirect if invalid
-  │     └── requireServerSession()
-  │
-  ├── Server Components           ← Read session for data, never re-validate
-  │     └── pass user to client as props
-  │
-  ├── API Client (client)         ← Attach token to every request, refresh on 401
-  │     └── axios interceptors
-  │
-  └── Permission Guards (client)  ← UI-level role checks, never security boundaries
-        └── usePermissions()
-```
+Choose exactly one authority for identity and session lifecycle. For an existing FastAPI identity service, use its contract through a same-origin backend-for-frontend (BFF) or explicitly secured direct API; do not create a competing Better Auth identity database. Better Auth is an option for applications owning identity in Next.js, not a universal default.
 
-**Security rule:** Only the server enforces authorization. Client-side permission checks are UX only — they hide buttons, not protect data. The API must enforce every permission server-side.
-
----
+- Proxy: optimistic redirect only; a cookie's presence proves nothing.
+- Data access layer: verify session, tenant and resource authorization close to every sensitive read or mutation; layouts and client guards are UX, not security boundaries.
+- Server Components, Route Handlers and Server Actions: authorize every operation; return minimal DTOs, not session objects.
+- Client: session status and non-sensitive UI state only. Clear per-user query caches and stores on session changes.
 
 ## Token Storage Strategy
 
-| Storage | XSS risk | CSRF risk | Use for |
-|---------|----------|-----------|---------|
-| `HttpOnly` cookie | None — JS cannot read it | Yes — mitigate with SameSite | Access token (preferred) |
-| `SameSite=Strict` cookie | None | None | Access token on same-origin apps |
-| Memory (React state) | None | None | Access token (lost on refresh) |
-| `localStorage` | High — readable by any JS | None | Never for access tokens |
-| `sessionStorage` | High | None | Never for access tokens |
+| Storage | Credential exposure | Recommendation |
+|---|---|---|
+| Secure HttpOnly host-only cookie | JS cannot read cookie, but XSS can issue authenticated requests; CSRF still possible | Preferred for first-party session |
+| Browser memory | XSS can read or misuse credentials while page is active | Short-lived bearer only when unavoidable |
+| localStorage/sessionStorage/IndexedDB | JS-readable and persistent or tab-scoped | MUST NOT store credentials, refresh tokens or session identifiers |
 
-**Decision:** Store access tokens in `HttpOnly`, `SameSite=Lax`, `Secure` cookies. This is the only approach that is both XSS-safe and survives page refresh.
+Use Secure, HttpOnly, an appropriate SameSite policy, narrow scope and explicit expiry. Prefer a host-only cookie with a __Host- prefix when compatible. Validate Origin and/or a CSRF token for cookie-authenticated mutations; CORS is not authorization. Use HTTPS and prevent token exposure in URLs, logs, analytics, devtools and client DTOs. SameSite reduces but does not eliminate CSRF. CSP and output encoding remain essential.
 
-If the backend issues JWT tokens in the response body (not cookies), store in memory only — never `localStorage`.
+References: [OWASP Session Management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html), [Next.js authentication](https://nextjs.org/docs/app/guides/authentication).
 
 ---
 
@@ -53,7 +35,7 @@ If the backend issues JWT tokens in the response body (not cookies), store in me
 | Better Auth | Active, Vercel-endorsed | ✅ **Recommended for new projects** |
 | Custom JWT | Full control, more code | ✅ For specific requirements |
 
-For new projects in 2026, use **Better Auth**.
+For new Next.js-owned identity projects, evaluate Better Auth against OIDC/managed identity and existing backend requirements. Never add a second identity authority by default.
 
 ---
 
@@ -150,171 +132,43 @@ export async function requireServerSession() {
 }
 ```
 
-### Middleware (proxy.ts)
+### Proxy (optimistic redirect only)
 
 ```ts
-// proxy.ts
-import { auth } from '@/lib/auth'
-import { NextResponse } from 'next/server'
-import type { NextRequest } from 'next/server'
+// proxy.ts — Better Auth example; use the configured cookie prefix if customized
+import { getSessionCookie } from "better-auth/cookies"
+import { NextResponse, type NextRequest } from "next/server"
 
-// List every public route — anything not here requires auth
-const PUBLIC_ROUTES = ['/login', '/register', '/forgot-password', '/reset-password']
-
-function isPublicRoute(pathname: string) {
-  return PUBLIC_ROUTES.some(route => pathname === route || pathname.startsWith(route + '/'))
-}
-
-export async function proxy(request: NextRequest) {
-  const session = await auth.api.getSession({ headers: request.headers })
-  const { pathname } = request.nextUrl
-
-  if (!session && !isPublicRoute(pathname)) {
-    // Only pass a same-origin relative path as callbackUrl — prevents open redirect
-    const callbackUrl = pathname.startsWith('/') ? pathname : '/'
-    return NextResponse.redirect(
-      new URL(`/login?callbackUrl=${encodeURIComponent(callbackUrl)}`, request.url)
-    )
+export function proxy(request: NextRequest) {
+  if (!getSessionCookie(request)) {
+    const login = new URL("/login", request.url)
+    login.searchParams.set("callbackUrl", request.nextUrl.pathname)
+    return NextResponse.redirect(login)
   }
   return NextResponse.next()
 }
 
-export const config = {
-  matcher: ['/((?!api/auth|_next/static|_next/image|favicon.ico).*)'],
-}
+export const config = { matcher: ["/dashboard/:path*", "/settings/:path*"] }
 ```
+
+Expand the matcher for UX, not authorization. Validate callback destinations against a strict same-origin relative-path policy (reject protocol-relative paths, backslashes and encoded bypasses). Verify sessions in the data-access layer even if Proxy has run. Never redirect away from login solely because a stale cookie exists.
+
+Reference: [Better Auth Next.js integration](https://better-auth.com/docs/integrations/next).
 
 ---
 
-## Option B: Custom JWT Auth
+## Option B: Backend-owned sessions or JWT
 
-Use when the backend owns auth and issues JWTs directly.
+For FastAPI or an external identity authority, agree on a versioned HTTP contract before implementation. Prefer a same-origin BFF that retains upstream credentials on the server and exposes an opaque HttpOnly session cookie. A direct cookie API must explicitly configure allowed origins, credentialed requests, CSRF protection and cookie scope.
 
-### Token management
+- Login: server validates credentials, rotates session, sets cookies, returns minimal user DTO (never refresh token in browser JSON).
+- Session: fetch an authorized /me endpoint; distinguish unauthenticated from network/service failure. Do not infer identity from cookie presence.
+- Refresh: server atomically rotates one-time credentials and detects replay at the token-family level. If a browser refresh endpoint is necessary, serialize requests and coordinate across tabs or use a BFF; never expose the refresh credential to JS.
+- Logout: revoke the server-side session/token family first, then clear cookies; report failure instead of claiming server logout succeeded. Define access-token revocation latency.
+- Client state: TanStack Query or the identity SDK owns session data. Zustand may hold non-sensitive UI preferences, not credentials or a second authoritative session.
+- A first-party JSON login endpoint is not the OAuth resource-owner password grant. For delegated identity use OIDC Authorization Code + PKCE and a maintained library.
 
-```ts
-// src/features/auth/lib/token-storage.ts
-// HttpOnly cookies set by the backend are preferred.
-// For bearer tokens set by the frontend, use this module.
-
-const ACCESS_TOKEN_KEY = "access_token"
-const REFRESH_TOKEN_KEY = "refresh_token"
-
-export const tokenStorage = {
-  getAccess: () => (typeof window !== "undefined" ? sessionStorage.getItem(ACCESS_TOKEN_KEY) : null),
-  setAccess: (token: string) => sessionStorage.setItem(ACCESS_TOKEN_KEY, token),
-  clearAccess: () => sessionStorage.removeItem(ACCESS_TOKEN_KEY),
-
-  // WARNING: localStorage is XSS-readable. Only use this if the backend cannot issue
-  // HttpOnly cookies. Prefer backend-set HttpOnly cookies for refresh tokens.
-  getRefresh: () => (typeof window !== "undefined" ? localStorage.getItem(REFRESH_TOKEN_KEY) : null),
-  setRefresh: (token: string) => localStorage.setItem(REFRESH_TOKEN_KEY, token),
-  clearRefresh: () => localStorage.removeItem(REFRESH_TOKEN_KEY),
-
-  clearAll: () => {
-    tokenStorage.clearAccess()
-    tokenStorage.clearRefresh()
-  },
-}
-
-// Note: access token in sessionStorage (cleared on tab close — reduced exposure window)
-// refresh token in localStorage (survives page refresh)
-// If backend sets HttpOnly cookies, delete this module entirely — cookies handle storage
-```
-
-### Auth store (custom JWT)
-
-```ts
-// src/store/auth-store.ts
-import { create } from "zustand"
-import { devtools } from "zustand/middleware"
-
-import { apiClient } from "@/lib/api-client"
-import { tokenStorage } from "@/features/auth/lib/token-storage"
-import type { User } from "@/features/auth/types"
-
-interface LoginPayload {
-  email: string
-  password: string
-}
-
-interface AuthState {
-  user: User | null
-  isAuthenticated: boolean
-  isLoading: boolean
-
-  initialize: () => Promise<void>
-  login: (payload: LoginPayload) => Promise<void>
-  logout: () => Promise<void>
-}
-
-export const useAuthStore = create<AuthState>()(
-  devtools(
-    (set) => ({
-      user: null,
-      isAuthenticated: false,
-      isLoading: true,
-
-      // Call once on app mount — verify existing token with the server
-      initialize: async () => {
-        const token = tokenStorage.getAccess()
-        if (!token) {
-          set({ isLoading: false }, false, "initialize/no-token")
-          return
-        }
-        try {
-          const { data: user } = await apiClient.get<User>("/auth/me")
-          set({ user, isAuthenticated: true, isLoading: false }, false, "initialize/success")
-        } catch {
-          tokenStorage.clearAll()
-          set({ isLoading: false }, false, "initialize/invalid-token")
-        }
-      },
-
-      login: async (payload) => {
-        const { data } = await apiClient.post<{
-          user: User
-          access_token: string
-          refresh_token: string
-        }>("/auth/login", payload)
-
-        tokenStorage.setAccess(data.access_token)
-        tokenStorage.setRefresh(data.refresh_token)
-        set({ user: data.user, isAuthenticated: true }, false, "login")
-      },
-
-      logout: async () => {
-        try {
-          await apiClient.post("/auth/logout")
-        } finally {
-          tokenStorage.clearAll()
-          set({ user: null, isAuthenticated: false }, false, "logout")
-        }
-      },
-    }),
-    { name: "auth-store" },
-  ),
-)
-```
-
-```tsx
-// src/components/shared/auth-initializer.tsx — call initialize() on mount
-"use client"
-
-import { useEffect } from "react"
-
-import { useAuthStore } from "@/store/auth-store"
-
-export function AuthInitializer({ children }: { children: React.ReactNode }) {
-  const initialize = useAuthStore((state) => state.initialize)
-
-  useEffect(() => {
-    initialize()
-  }, [initialize])
-
-  return <>{children}</>
-}
-```
+Test simultaneous refresh, replay, multi-tab logout, CSRF, stale cookies, cross-tenant access, expired sessions, cache isolation and unavailable identity service. Read [backend authentication](../backend/authentication.md) for the server contract.
 
 ---
 
@@ -357,15 +211,16 @@ import { PERMISSIONS, ROLE_HIERARCHY, type Permission, type Role } from "@/featu
 
 export function usePermissions() {
   const { data: session } = authClient.useSession()
-  const userRole = (session?.user?.role as Role) ?? 'guest'
+  const rawRole: unknown = session?.user?.role
+  const userRole: Role | null = typeof rawRole === 'string' && Object.hasOwn(ROLE_HIERARCHY, rawRole) ? rawRole as Role : null
 
   function can(permission: Permission): boolean {
     const allowedRoles = PERMISSIONS[permission]
-    return allowedRoles.includes(userRole)
+    return userRole !== null && allowedRoles.includes(userRole)
   }
 
   function hasRole(role: Role): boolean {
-    return ROLE_HIERARCHY[userRole] >= ROLE_HIERARCHY[role]
+    return userRole !== null && ROLE_HIERARCHY[userRole] >= ROLE_HIERARCHY[role]
   }
 
   function isRole(role: Role): boolean {
@@ -530,22 +385,9 @@ export function LogoutButton() {
 ```
 
 ```ts
-// Server Action logout (custom JWT)
-// src/features/auth/actions/logout.action.ts
-"use server"
-
-import { cookies } from "next/headers"
-import { redirect } from "next/navigation"
-
-export async function logoutAction() {
-  const cookieStore = await cookies()
-
-  // Clear all auth cookies
-  cookieStore.delete("access_token")
-  cookieStore.delete("refresh_token")
-
-  redirect("/login")
-}
+// Backend-owned logout is a contract, not a cookie deletion recipe.
+// A server-side handler must revoke the current session with the identity service,
+// clear its cookies on success, and then redirect. Report revocation failures.
 ```
 
 ---
@@ -612,55 +454,7 @@ export default function ForbiddenPage() {
 
 ## Part 5 — Auth in API Client
 
-For custom JWT auth — attach the token and handle refresh:
-
-```ts
-// src/lib/api-client.ts (key interceptor sections)
-
-// Request: attach token from storage
-apiClient.interceptors.request.use((config) => {
-  const token = tokenStorage.getAccess()
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`
-  }
-  return config
-})
-
-// Response: handle 401 with refresh
-apiClient.interceptors.response.use(
-  (response) => response,
-  async (error: AxiosError) => {
-    const original = error.config as AxiosRequestConfig & { _retry?: boolean }
-
-    if (error.response?.status === 401 && !original._retry) {
-      original._retry = true
-      const refreshToken = tokenStorage.getRefresh()
-
-      if (!refreshToken) {
-        useAuthStore.getState().logout()
-        return Promise.reject(error)
-      }
-
-      try {
-        const { data } = await axios.post<{ access_token: string }>(
-          `${env.NEXT_PUBLIC_API_URL}/auth/refresh`,
-          { refresh_token: refreshToken },
-        )
-        tokenStorage.setAccess(data.access_token)
-        original.headers = {
-          ...original.headers,
-          Authorization: `Bearer ${data.access_token}`,
-        }
-        return apiClient(original)
-      } catch {
-        useAuthStore.getState().logout()
-        return Promise.reject(error)
-      }
-    }
-    return Promise.reject(error)
-  },
-)
-```
+Use the same-origin session client in [API integration](api-integration.md). Better Auth owns its session lifecycle; never assume a generic /auth/refresh route exists. If a custom backend explicitly provides a refresh endpoint, use the documented cookie-only contract, a browser-scoped single-flight request, cancellation-aware waiters and one retry at most. Reject all waiters on failure; never retry login, refresh or logout recursively. Retry a write only when the server guarantees no side effect occurred or the operation has an idempotency key. Never share request-specific interceptors or tokens between SSR requests.
 
 ---
 
@@ -669,7 +463,7 @@ apiClient.interceptors.response.use(
 Before shipping any auth implementation, verify every item:
 
 **Tokens:**
-- [ ] Access tokens stored in `HttpOnly` cookies or memory — never `localStorage`
+- [ ] No credentials in localStorage, sessionStorage or IndexedDB; prefer server-side session
 - [ ] Refresh tokens stored in `HttpOnly` cookies — never exposed to JavaScript
 - [ ] Tokens have expiry: access token 15 minutes, refresh token 7–30 days
 - [ ] Auth secret is a random 32+ byte string, never committed
@@ -677,18 +471,18 @@ Before shipping any auth implementation, verify every item:
 
 **Transport:**
 - [ ] All auth endpoints on HTTPS only — never HTTP in production
-- [ ] CSRF protection on cookie-based auth (SameSite cookie attribute)
+- [ ] CSRF protection on cookie-based mutations (Origin validation and/or CSRF token plus SameSite)
 - [ ] Rate limiting on login endpoint (backend responsibility — confirm it exists)
 
 **Session:**
-- [ ] Token refresh on 401 — with queue to prevent concurrent refresh storms
+- [ ] If custom refresh exists: one bounded single-flight operation, replay tests and failed-waiter rejection
 - [ ] All auth state cleared on logout — cookies, storage, in-memory state
 - [ ] `router.refresh()` called after login — forces server components to re-read session
 - [ ] Session invalidated server-side on logout (backend responsibility)
 
 **Authorization:**
 - [ ] Middleware (`proxy.ts`) redirects unauthenticated users before any page renders
-- [ ] Server-side `requireServerSession()` in every protected layout
+- [ ] Every sensitive DAL read, route handler and server action authenticates and authorizes; layout checks are only UX
 - [ ] Server-side `checkPermission()` in every permission-sensitive page/action
 - [ ] Client-side `<Can>` and `usePermissions()` are UX only — never relied on for security
 - [ ] Error page at `/403` exists for forbidden access
@@ -703,13 +497,13 @@ Before shipping any auth implementation, verify every item:
 
 ## Anti-Patterns
 
-### Never store tokens in localStorage
+### Never persist credentials in browser storage
 ```tsx
 // WRONG — readable by any JS on the page (XSS risk)
 localStorage.setItem("token", accessToken)
 
-// RIGHT — HttpOnly cookie (set by server) or sessionStorage (tab-scoped)
-// Prefer HttpOnly cookie — JavaScript cannot read it at all
+// RIGHT — server-managed HttpOnly session cookie; memory-only short-lived bearer if unavoidable
+// HttpOnly prevents JS reading the cookie, not XSS-driven authenticated requests.
 ```
 
 ### Never trust client-side permission checks for security
@@ -752,6 +546,6 @@ export async function GET() {
 export async function GET() {
   const session = await auth.api.getSession({ headers: await headers() })
   if (!session) return new Response("Unauthorized", { status: 401 })
-  return Response.json({ user: session.user })
+  return Response.json({ user: { id: session.user.id, name: session.user.name } })
 }
 ```

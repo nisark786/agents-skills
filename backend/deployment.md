@@ -504,3 +504,7 @@ Resources:
 - [ ] `[VPS]` Nginx or Caddy proxies to `127.0.0.1:8000` — not `0.0.0.0`
 - [ ] `uv run ruff check app/` — zero errors
 - [ ] `uv run mypy app/` — zero errors
+
+## Production release gate
+
+Use expand-contract schema changes compatible with old and new app versions; run migrations once with a separate least-privilege role and lock/statement timeout. Rehearse restore and rollback; destructive data migrations need explicit approval. Pin third-party GitHub Actions to verified full commit SHAs and images to reviewed digests; use OIDC short-lived deployment credentials, scoped workflow permissions, SBOM, vulnerability scanning and signed provenance as appropriate. Distinguish liveness/readiness/startup, implement graceful drain and validate canary/rollback via SLOs. Do not report release success without evidence.

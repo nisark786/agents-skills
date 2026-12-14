@@ -76,7 +76,7 @@ uv venv
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
 
 # Core dependencies — always
-uv add fastapi uvicorn[standard] pydantic pydantic-settings
+uv add 'fastapi>=0.121.0' uvicorn[standard] pydantic pydantic-settings
 
 # [PG] PostgreSQL
 uv add sqlalchemy asyncpg alembic
@@ -85,10 +85,10 @@ uv add sqlalchemy asyncpg alembic
 uv add redis
 
 # [MONGO] MongoDB
-uv add motor beanie
+uv add pymongo beanie  # verify Beanie supports PyMongo Async
 
 # [JWT] Auth
-uv add python-jose[cryptography] passlib[bcrypt]
+uv add 'pyjwt[crypto]' 'pwdlib[argon2]'
 
 # [OAUTH] OAuth2
 uv add authlib httpx
@@ -278,7 +278,9 @@ class Settings(BaseSettings):
 
     # [JWT]
     secret_key: str                    # generate: openssl rand -hex 32
-    algorithm: str = "HS256"
+    algorithm: str = "HS256"  # first-party example; fixed verifier allowlist
+    jwt_issuer: str
+    jwt_audience: str
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
 
@@ -327,6 +329,8 @@ MONGODB_DB=mydb
 # [JWT]
 SECRET_KEY=changeme-generate-with-openssl-rand-hex-32
 ALGORITHM=HS256
+JWT_ISSUER=https://api.example.invalid
+JWT_AUDIENCE=my-api
 ACCESS_TOKEN_EXPIRE_MINUTES=30
 REFRESH_TOKEN_EXPIRE_DAYS=7
 
@@ -408,16 +412,16 @@ class BaseModel(Base, TimestampMixin):
 ### [MONGO] MongoDB — app/core/database.py
 
 ```python
-from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import AsyncMongoClient
 from beanie import init_beanie
 from app.core.config import settings
 
-_client: AsyncIOMotorClient | None = None
+_client: AsyncMongoClient | None = None
 
 
 async def connect_db(document_models: list) -> None:
     global _client
-    _client = AsyncIOMotorClient(settings.mongodb_url)
+    _client = AsyncMongoClient(settings.mongodb_url)
     await init_beanie(
         database=_client[settings.mongodb_db],
         document_models=document_models,
@@ -426,7 +430,7 @@ async def connect_db(document_models: list) -> None:
 
 async def close_db() -> None:
     if _client:
-        _client.close()
+        await _client.close()
 ```
 
 ### [REDIS] Redis client — app/core/database.py (add to existing or new file)
@@ -527,62 +531,9 @@ else:
 
 ### [JWT] core/security.py
 
-```python
-from datetime import UTC, datetime, timedelta
-from typing import Any
-from jose import JWTError, jwt
-from passlib.context import CryptContext
-from fastapi import HTTPException, status
-from app.core.config import settings
+Read [authentication.md](authentication.md) and use its canonical security utilities, session-family model and token contract. Install PyJWT and pwdlib with Argon2id, configure issuer/audience and strong secrets, and implement durable session lifecycle before exposing login. Do not scaffold a second incompatible token helper or advertise a password OAuth grant. The first feature uses the canonical decoder, which returns validated claims rather than a string.
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-
-
-def hash_password(password: str) -> str:
-    return pwd_context.hash(password)
-
-
-def verify_password(plain: str, hashed: str) -> bool:
-    return pwd_context.verify(plain, hashed)
-
-
-def create_access_token(subject: str | Any, expires_delta: timedelta | None = None) -> str:
-    expire = datetime.now(UTC) + (
-        expires_delta or timedelta(minutes=settings.access_token_expire_minutes)
-    )
-    return jwt.encode(
-        {"sub": str(subject), "exp": expire, "type": "access"},
-        settings.secret_key,
-        algorithm=settings.algorithm,
-    )
-
-
-def create_refresh_token(subject: str | Any) -> str:
-    expire = datetime.now(UTC) + timedelta(days=settings.refresh_token_expire_days)
-    return jwt.encode(
-        {"sub": str(subject), "exp": expire, "type": "refresh"},
-        settings.secret_key,
-        algorithm=settings.algorithm,
-    )
-
-
-def decode_token(token: str, token_type: str = "access") -> str:
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Could not validate credentials",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-    try:
-        payload = jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
-        if payload.get("type") != token_type:
-            raise credentials_exception
-        sub: str | None = payload.get("sub")
-        if sub is None:
-            raise credentials_exception
-        return sub
-    except JWTError:
-        raise credentials_exception
-```
+---
 
 ### [APIKEY] core/security.py
 
@@ -742,26 +693,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 
 # [JWT]
-from fastapi.security import OAuth2PasswordBearer
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from app.core.security import decode_token
 from app.features.users.model import User
 from app.features.users.repository import UserRepository
 
 # [PG]
-DbSession = Annotated[AsyncSession, Depends(get_db)]
+DbSession = Annotated[AsyncSession, Depends(get_db, scope="function")]
 
 # [JWT]
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/token")
+bearer_scheme = HTTPBearer()
 
 
 async def get_current_user(
-    token: Annotated[str, Depends(oauth2_scheme)],
+    credentials: Annotated[HTTPAuthorizationCredentials, Depends(bearer_scheme)],
     db: DbSession,
 ):
-    user_id = decode_token(token)
+    claims = decode_token(credentials.credentials)
+    user_id = claims["sub"]
     repo = UserRepository(db)
     user = await repo.get_by_id(user_id)
-    if not user:
+    if not user or not user.is_active:
         from fastapi import HTTPException, status
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
     return user
@@ -1123,3 +1075,7 @@ Before marking setup complete:
 - [ ] `settings.secret_key` fails startup if env var missing
 - [ ] `[DOCKER]` `docker compose up` starts API, DB, Redis healthy
 - [ ] `uv run pytest` — all tests pass
+
+## Production setup gate
+
+The scaffold is not production-ready until authentication, session revocation and tenant authorization are implemented. Use FastAPI ≥0.121.0 for function-scoped yield dependencies and commit writes before HTTP success; use separate streaming/read dependencies. For older versions, explicitly own the transaction in the service before returning. Use a verified supported runtime, lock dependencies and pin container images by reviewed version/digest; treat fixed sample tags as examples. Validate enabled settings only, reject placeholder secrets at startup, and separate migrations and runtime DB identities. PyMongo Async replaces deprecated Motor; verify installed Beanie compatibility. [FastAPI dependencies](https://fastapi.tiangolo.com/tutorial/dependencies/dependencies-with-yield/), [MongoDB migration](https://www.mongodb.com/docs/languages/python/pymongo-driver/current/reference/migration/).

@@ -463,3 +463,8 @@ manager = RedisRoomManager()
 - [ ] `[ROOMS]` `disconnect()` called in `finally` — user removed from presence list
 - [ ] `[REDIS]` Redis pub/sub used when running multiple instances — in-memory manager not shared across processes
 - [ ] `[AUTH]` Token passed as query parameter — not header (browsers don't support WS headers)
+
+
+## Mandatory production safety gate (supersedes illustrative connection examples)
+
+Do not send reusable access/refresh tokens in query strings. Use a secure same-site session cookie with explicit Origin validation, or a narrowly scoped, short-lived, single-use connection ticket with log redaction. Validate authenticated tenant membership and room authorization before subscribing and authorize every sensitive message. The connection is not a permission grant for its lifetime: revalidate on expiry/revocation and disconnect when required. Do not retain a request database session for the lifetime of a socket; use a short session per authorization check or unit of work. Bound inbound message size, rate, outbound queue length and connection counts; disconnect slow consumers, validate schemas, and implement cancellation and backpressure. Test cross-origin hijacking, unauthorized rooms, revoked sessions, oversized frames, reconnect storms and slow consumers. Replace any token decoder examples with the canonical authentication contract in [authentication.md](authentication.md).

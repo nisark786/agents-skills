@@ -303,9 +303,8 @@ try {
 ```ts
 // next.config.ts
 const nextConfig: NextConfig = {
-  // Top-level since Next.js 14.1 — not under experimental
-  serverActions: {
-    allowedOrigins: ['my-proxy.example.com'],
+  experimental: {
+    serverActions: { allowedOrigins: ['my-proxy.example.com'] },
   },
 }
 ```
@@ -338,3 +337,8 @@ const nextConfig: NextConfig = {
 - [ ] No internal error messages (`e.message`) exposed to client
 - [ ] `useActionState` used (not `useFormState`)
 - [ ] `SubmitButton` is a separate child component (for `useFormStatus` to work)
+
+
+## Mutation correctness gate
+
+Server Actions are externally callable mutation endpoints: authenticate and authorize each operation, validate runtime input, and enforce tenant/resource ownership in the data access layer. Use idempotency for consequential writes. Dispatch useOptimistic updates inside an Action or transition; handle expected action errors and restore authoritative state on failure. Use updateTag in a Server Action only when supported and read-your-own-writes is required; revalidateTag(tag, "max") is stale-while-revalidate, not immediate consistency. Invalidate only affected data. Keep allowedOrigins narrowly scoped and verify the config shape against the installed Next.js release.

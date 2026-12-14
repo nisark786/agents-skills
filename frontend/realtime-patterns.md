@@ -141,9 +141,8 @@ export function useNotificationStream() {
     })
 
     es.onerror = () => {
-      es.close()
-      // Browser auto-reconnects via EventSource spec,
-      // but close explicitly to reset state cleanly
+      // EventSource reconnects automatically unless explicitly closed.
+      // Surface degraded status; close only on intentional cleanup or terminal policy.
     }
 
     return () => es.close()
@@ -423,3 +422,8 @@ useEffect(() => {
 - [ ] Optimistic updates used for outgoing messages
 - [ ] WebSocket instance stored in Zustand, not React state
 - [ ] Multi-instance deployments use Redis pub/sub or managed service for presence/pub-sub
+
+
+## Production lifecycle gate (supersedes illustrative store)
+
+Own a connection per authenticated subscription; cancel pending reconnect timers and detach handlers before intentional disconnect or room/account change. Reconnect only when the current connection generation is active, with bounded exponential backoff and jitter. Check readyState before sending, validate incoming payloads at runtime, cap message history and queue size, deduplicate by event ID, and resume from a server cursor where supported. Do not persist credentials in stores or URLs. Match the documented backend endpoint and message envelope; authenticate and authorize server-side. Test React Strict Mode cleanup, logout, stale callbacks, reconnect storms, malformed payloads and missed-event reconciliation.

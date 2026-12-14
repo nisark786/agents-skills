@@ -198,114 +198,46 @@ export function PaymentForm() {
 
 ---
 
-## Part 4 — Webhooks (the source of truth)
+## Part 4 — Webhooks and payment reconciliation
 
-**All payment state changes must come through webhooks.** Never trust client-reported success.
+Stripe is the authoritative payment provider; webhook delivery is at-least-once and not ordered. Never grant entitlements from a redirect or solely from a checkout completion event. Use a pinned SDK/API version and check event payload shapes against its changelog (subscription periods and invoice relationships changed in Basil).
 
 ```ts
-// app/api/webhooks/stripe/route.ts
-import Stripe from 'stripe'
+// app/api/webhooks/stripe/route.ts — boundary only
 import { stripe } from '@/lib/stripe'
-import { headers } from 'next/headers'
+import { persistVerifiedEvent } from '@/features/billing/server/inbox'
+// persistVerifiedEvent is an application contract to implement as specified below.
 
-// Must be raw text — JSON.parse breaks the signature
 export async function POST(request: Request) {
-  const body = await request.text()
-  const headersList = await headers()
-  const sig = headersList.get('stripe-signature')
-
-  if (!sig) return Response.json({ error: 'No signature' }, { status: 400 })
-
-  let event: Stripe.Event
+  const signature = request.headers.get('stripe-signature')
+  if (!signature) return new Response('Invalid signature', { status: 400 })
+  let event
   try {
-    event = stripe.webhooks.constructEvent(body, sig, process.env.STRIPE_WEBHOOK_SECRET!)
+    event = stripe.webhooks.constructEvent(
+      await request.text(), signature, process.env.STRIPE_WEBHOOK_SECRET!,
+    )
   } catch {
-    return Response.json({ error: 'Invalid signature' }, { status: 400 })
+    return new Response('Invalid signature', { status: 400 })
   }
-
   try {
-    switch (event.type) {
-      case 'checkout.session.completed':
-        await handleCheckoutComplete(event.data.object as Stripe.Checkout.Session)
-        break
-      case 'customer.subscription.updated':
-        await handleSubscriptionUpdate(event.data.object as Stripe.Subscription)
-        break
-      case 'customer.subscription.deleted':
-        await handleSubscriptionCancelled(event.data.object as Stripe.Subscription)
-        break
-      case 'invoice.paid':
-        await handleInvoicePaid(event.data.object as Stripe.Invoice)
-        break
-      case 'invoice.payment_failed':
-        await handlePaymentFailed(event.data.object as Stripe.Invoice)
-        break
-    }
-  } catch (error) {
-    // Return 500 so Stripe retries the webhook
-    console.error('Webhook handler error:', error)
-    return Response.json({ error: 'Handler failed' }, { status: 500 })
+    await persistVerifiedEvent(event)
+  } catch {
+    return new Response('Retry later', { status: 503 })
   }
-
-  return Response.json({ received: true })
-}
-
-async function handleCheckoutComplete(session: Stripe.Checkout.Session) {
-  const userId = session.metadata?.userId
-  if (!userId) return
-
-  await db.user.update({
-    where: { id: userId },
-    data: {
-      stripeCustomerId: session.customer as string,
-      subscriptionId: session.subscription as string,
-      plan: 'pro',
-      planStatus: 'active',
-    },
-  })
-}
-
-async function handleSubscriptionUpdate(subscription: Stripe.Subscription) {
-  await db.user.updateMany({
-    where: { subscriptionId: subscription.id },
-    data: {
-      planStatus: subscription.status,
-      planPeriodEnd: new Date(subscription.current_period_end * 1000),
-    },
-  })
-}
-
-async function handleSubscriptionCancelled(subscription: Stripe.Subscription) {
-  await db.user.updateMany({
-    where: { subscriptionId: subscription.id },
-    data: { plan: 'free', planStatus: 'canceled', subscriptionId: null },
-  })
-}
-
-async function handleInvoicePaid(invoice: Stripe.Invoice) {
-  // Fires when a past-due invoice is recovered — restore active status
-  const subscriptionId = typeof invoice.subscription === 'string'
-    ? invoice.subscription
-    : invoice.subscription?.id
-  if (!subscriptionId) return
-  await db.user.updateMany({
-    where: { subscriptionId },
-    data: { planStatus: 'active' },
-  })
-}
-
-async function handlePaymentFailed(invoice: Stripe.Invoice) {
-  const subscriptionId = typeof invoice.subscription === 'string'
-    ? invoice.subscription
-    : invoice.subscription?.id
-  if (!subscriptionId) return
-  await db.user.updateMany({
-    where: { subscriptionId },
-    data: { planStatus: 'past_due' },
-  })
-  // TODO: send payment-failed email
+  return new Response(null, { status: 204 })
 }
 ```
+
+Implement persistVerifiedEvent before shipping:
+- Verify environment/account and bound request size. Insert event ID with a unique constraint into a durable inbox, plus an outbox job in the same transaction. Duplicate ID is a successful no-op; acknowledge only after durable commit.
+- Worker fetches current provider object state as appropriate; serialize transitions per billing aggregate, reject stale updates and make fulfillment idempotent by business object as well as event ID.
+- Handle checkout.session.completed and checkout.session.async_payment_succeeded; check payment_status (paid or valid no_payment_required) and the server-created checkout/order relationship. Support delayed failures. Verify customer, product/price, currency and account before granting entitlement.
+- For subscriptions use actual current subscription status and business policy; handle trials, cancellation, past due, refunds and disputes as applicable. Reconcile periodically and alert on backlog or irreconcilable discrepancies.
+- Do not use event timestamps alone as a total ordering guarantee. Keep secrets and payment payloads out of logs.
+
+Test duplicate deliveries, out-of-order events, unpaid checkout, delayed success, worker crash, provider downtime, incorrect account, invalid signatures and API version fixtures.
+
+References: [Stripe webhooks](https://docs.stripe.com/webhooks), [Checkout fulfillment](https://docs.stripe.com/checkout/fulfillment), [Basil subscription periods](https://docs.stripe.com/changelog/basil/2025-03-31/deprecate-subscription-current-period-start-and-end).
 
 ---
 
@@ -465,7 +397,7 @@ pnpm dlx stripe trigger invoice.payment_failed
 - [ ] `STRIPE_WEBHOOK_SECRET` set in all environments
 - [ ] Webhook handler reads body with `request.text()` (not `.json()`)
 - [ ] `constructEvent()` verifies signature before processing
-- [ ] All 5 key webhook events handled: `checkout.session.completed`, `subscription.updated`, `subscription.deleted`, `invoice.paid`, `invoice.payment_failed`
+- [ ] Required payment events handled, including delayed success; durable inbox, deduplication and reconciliation tested
 - [ ] Webhook handler returns 500 on processing error (triggers Stripe retry)
 - [ ] Subscription status read from DB, not Stripe API
 - [ ] `redirect()` outside `try/catch` in all Server Actions

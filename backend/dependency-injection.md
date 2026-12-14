@@ -112,16 +112,16 @@ Depends(get_current_user, use_cache=False)
 
 ```python
 from fastapi import Security
-from fastapi.security import OAuth2PasswordBearer, APIKeyHeader
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials, APIKeyHeader
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/token")
+bearer_scheme = HTTPBearer()
 api_key_header = APIKeyHeader(name="X-API-Key")
 
 # Use Security() for security schemes — shows in OpenAPI /docs with lock icon
 # Use Depends() for everything else
 
 # [JWT] — Security() shows the Bearer token input in /docs
-async def get_current_user(token: str = Security(oauth2_scheme)) -> User:
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Security(bearer_scheme)) -> User:
     ...
 
 # [APIKEY] — Security() shows the API key input in /docs
@@ -154,8 +154,8 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             raise
 
 
-# Always use this Annotated alias — never raw Depends(get_db)
-DbSession = Annotated[AsyncSession, Depends(get_db)]
+# Always use this Annotated alias — never raw Depends(get_db, scope="function")
+DbSession = Annotated[AsyncSession, Depends(get_db, scope="function")]
 ```
 
 Usage in every router:
@@ -205,26 +205,26 @@ require_role("admin") (checks user.role)
 import uuid
 from typing import Annotated
 from fastapi import Depends, HTTPException, Security, status
-from fastapi.security import OAuth2PasswordBearer
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import decode_token
 from app.features.users.model import User, UserRole
 from app.features.users.repository import UserRepository
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/token", auto_error=False)
+bearer_scheme = HTTPBearer(auto_error=False)
 
 
 async def get_current_user(
-    token: Annotated[str | None, Security(oauth2_scheme)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Security(bearer_scheme)],
     db: DbSession,
 ) -> User:
-    if token is None:
+    if credentials is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Not authenticated",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    user_id = decode_token(token)  # raises 401 on invalid/expired token
+    user_id = decode_token(credentials.credentials)["sub"]  # raises 401 on invalid/expired token
     repo = UserRepository(db)
     user = await repo.get_by_id(uuid.UUID(user_id))
     if user is None:
@@ -262,16 +262,17 @@ def require_role(*roles: UserRole):
 
 
 async def get_optional_user(
-    token: Annotated[str | None, Security(oauth2_scheme)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Security(bearer_scheme)],
     db: DbSession,
 ) -> User | None:
     """Returns User if authenticated, None if not. Never raises 401."""
-    if token is None:
+    if credentials is None:
         return None
     try:
-        user_id = decode_token(token)
+        user_id = decode_token(credentials.credentials)["sub"]
         repo = UserRepository(db)
-        return await repo.get_by_id(uuid.UUID(user_id))
+        user = await repo.get_by_id(uuid.UUID(user_id))
+        return user if user is not None and user.is_active else None
     except HTTPException:
         return None
 
@@ -501,7 +502,7 @@ async def get_me(user: CurrentUser) -> UserResponse:
 
 ## Checklist
 
-- [ ] `DbSession` alias used everywhere — no raw `Depends(get_db)` in routers
+- [ ] `DbSession` alias used everywhere — no raw `Depends(get_db, scope="function")` in routers
 - [ ] All auth deps use `Security()` not `Depends()` for security schemes
 - [ ] `require_role()` factory used for RBAC — no inline role checks in routes
 - [ ] `PaginationParams` class used for all list endpoints
@@ -510,3 +511,7 @@ async def get_me(user: CurrentUser) -> UserResponse:
 - [ ] No I/O inside sync dependencies
 - [ ] `expire_on_commit=False` set on `AsyncSessionFactory`
 - [ ] `[TENANT]` `TenantId` dep on every multi-tenant route
+
+## Transaction and authorization gate
+
+FastAPI ≥0.121.0 supports function-scoped yield dependencies; default request scope may execute cleanup after HTTP success. Use the function-scoped DbSession alias for writes that commit on cleanup, or commit in a service-owned unit of work before returning. Do not mix ownership. Use a separate read/streaming session if the response iterator needs database access; do not hold a request transaction open during network streaming. Test commit failures and rollback, including constraint errors at commit time, and verify the client never sees a false success. An auth dependency must also validate the authoritative session and authorization version when required; the simple bearer decoder is only a cryptographic check. Do not pass sessions into concurrent tasks. [FastAPI yield dependencies](https://fastapi.tiangolo.com/tutorial/dependencies/dependencies-with-yield/).

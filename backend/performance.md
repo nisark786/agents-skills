@@ -446,3 +446,7 @@ Use streaming for exports > 10 MB. Never buffer large datasets in memory.
 - [ ] `[REDIS]` Cache-Control headers on public, cacheable endpoints
 - [ ] Profiler middleware installed (debug-only) and verified
 - [ ] No N+1 errors in test suite (they raise `MissingGreenlet` — treat as test failures)
+
+## Production measurement gate
+
+Baseline p50/p95/p99 latency, throughput, saturation, error rate, memory and database connections under representative workload. Define an SLO and connection budget across replicas, workers and overflow before changing concurrency. Separate IO concurrency from CPU work: thread offload helps blocking IO, CPU-bound Python generally needs a process pool or native code that releases the GIL; benchmark free-threaded Python only with compatible dependencies. Bound fan-out, enforce timeouts, preserve cancellation and test slow dependencies. Profile before adding caches, indexes or services.

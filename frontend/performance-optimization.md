@@ -906,11 +906,9 @@ import { Button } from "@/components/ui/button"
 ```tsx
 // next.config.ts — log bundle sizes per package
 export default {
-  optimizePackageImports: [   // top-level in Next.js 15+, not under experimental
-    "lucide-react",
-    "@radix-ui/react-icons",
-    "date-fns",
-  ],
+  experimental: {
+    optimizePackageImports: ["lucide-react", "@radix-ui/react-icons", "date-fns"],
+  },
 }
 ```
 
@@ -1042,7 +1040,7 @@ Before shipping any feature, verify these baseline items. Run the profiler only 
 - [ ] Bundle analyzer run — no duplicate packages, no server-only modules in client bundle
 - [ ] Heavy third-party libraries imported as dynamic imports with loading fallback
 - [ ] No barrel `export *` files in `src/components/`
-- [ ] `optimizePackageImports` configured in `next.config.ts` (top-level, not under `experimental`)
+- [ ] If needed and supported, `experimental.optimizePackageImports` is verified against installed Next.js version and measured
 
 **Server / Client split:**
 - [ ] All data-fetching components are Server Components — no `useEffect` data fetching
@@ -1080,3 +1078,7 @@ Before shipping any feature, verify these baseline items. Run the profiler only 
 **Web Vitals:**
 - [ ] `useReportWebVitals` configured and reporting to analytics
 - [ ] Lighthouse score above 90 on a production build (not dev mode)
+
+## Performance acceptance gate
+
+Record baseline and candidate results on representative devices and traffic. Use p75 field LCP ≤2.5s, INP ≤200ms and CLS ≤0.1; lab measurements diagnose rather than replace field data. Define route-specific JS, image and API budgets. React Compiler, ViewTransition, Turbopack, worker offload and cache changes require installed-version checks, measured benefits and a fallback. No arbitrary bundle or throughput claims. [Core Web Vitals](https://web.dev/articles/vitals), [optimizePackageImports](https://nextjs.org/docs/app/api-reference/config/next-config-js/optimizePackageImports).

@@ -223,10 +223,10 @@ export function useOrderStatus(orderId: string) {
 |-----------|----------|----------------|
 | Static reference data (countries, categories) | Cache indefinitely | `cacheLife('weeks')` |
 | Product catalog | Cache with tag | `cacheTag('products')` + `revalidateTag('products', 'max')` on mutation |
-| User profile | Cache per user | `cacheTag(`user-${id}`)` + `revalidateTag(`user-${id}`, 'max')` |
+| Private user profile | Request-local by default | Authenticate and authorize before fetching; no shared cache of private data unless isolation is proven |
 | User-specific data | Per-request dynamic | No `'use cache'`, read from session |
 | Real-time data | Client polling | `refetchInterval` in TanStack Query |
-| After mutation (server) | Immediate invalidation | `revalidateTag` in Server Action |
+| After mutation (server) | Read-your-writes if required | `updateTag` in Server Actions; `revalidateTag(tag, 'max')` for stale-while-revalidate |
 | After mutation (client) | Immediate invalidation | `queryClient.invalidateQueries` |
 
 ---
@@ -294,3 +294,7 @@ export async function getLocalizedProducts() {
 - [ ] Client fetches use TanStack Query, not `useEffect`
 - [ ] Mutations call `revalidateTag('tag', 'max')` or `invalidateQueries` after success
 - [ ] Error handling uses `catchError()` from `next/error`
+
+## Cache isolation and consistency gate
+
+Enable Cache Components only on a compatible Next.js version. A tag is an invalidation label, not an access-control boundary. Do not put cookies, tokens or private responses in shared caches; authenticate and authorize before any cached read, and key by all security-relevant dimensions if a private cache is intentionally designed. Test two distinct users/tenants, permission revocation, replica lag and post-mutation visibility. Use updateTag for immediate read-your-writes in Server Actions and revalidateTag(tag, 'max') when stale data is acceptable, including Route Handlers. Never claim that stale-while-revalidate is immediate. [Next.js revalidation](https://nextjs.org/docs/app/getting-started/revalidating).

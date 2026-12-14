@@ -1,9 +1,9 @@
 # Frontend Skill Set — Index
 
-React + Next.js 16 App Router production skill set. All skills are opinionated, prescriptive, and agent-ready.
+React + Next.js 16 App Router production skill set. Skills provide defaults and examples, subordinate to security invariants, project requirements and version-verified documentation.
 
 ## Stack
-Next.js 16 · TypeScript 7 (strict) · Tailwind CSS v4 · shadcn/ui · Zustand v5 · TanStack Query v5 · React Hook Form + Zod v4 · Vitest v5 + Playwright · Better Auth · pnpm
+Next.js 16 · Supported TypeScript (strict) · Tailwind CSS v4 · shadcn/ui · Zustand v5 · TanStack Query v5 · React Hook Form + Zod v4 · Vitest v5 + Playwright · Better Auth · pnpm
 
 ---
 
@@ -32,7 +32,7 @@ Next.js 16 · TypeScript 7 (strict) · Tailwind CSS v4 · shadcn/ui · Zustand v
 |------|---------------|
 | [routing-navigation.md](./routing-navigation.md) | App Router, proxy.ts auth gate, loading/error states, dynamic routes, parallel/intercepting routes, 'use cache', updateTag, root params |
 | [performance-optimization.md](./performance-optimization.md) | Web Vitals targets, React Compiler, Turbopack, cacheComponents, View Transitions, next/image, next/font, virtualization, CLS/INP fixes |
-| [accessibility.md](./accessibility.md) | WCAG 2.1 AA, semantic HTML, ARIA rules, keyboard navigation, focus management, live regions, colour/contrast, motion, axe testing |
+| [accessibility.md](./accessibility.md) | WCAG 2.2 AA, semantic HTML, ARIA rules, keyboard navigation, focus management, live regions, colour/contrast, motion, axe testing |
 | [error-handling.md](./error-handling.md) | Error classification, ApiError, catchError(), React error boundaries, TanStack Query errors, ActionResult, useOffline(), recovery patterns |
 
 ### Auth, Testing & Tooling
@@ -66,7 +66,7 @@ Each skill is a **standalone instruction set** for an agent. When starting a tas
 
 1. Identify which skill(s) apply
 2. Load the relevant skill(s) into context
-3. Follow the steps — do not deviate from the patterns
+3. Apply [engineering governance](../AGENTS.md); select relevant patterns, verify versions and document justified deviations
 
 ### Skill dependencies
 

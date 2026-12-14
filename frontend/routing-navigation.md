@@ -155,9 +155,9 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
 ---
 
-## Layer 2 — Proxy (Primary Auth Gate)
+## Layer 2 — Proxy (Optimistic Redirect)
 
-Proxy runs before the layout auth check — it is the first line of defence. It handles redirects at the edge, before any React renders.
+Proxy is an optimistic UX redirect, not a security boundary. Enforce authentication and authorization at each sensitive data access, route handler and Server Action. Next.js 16 Proxy uses the Node.js runtime; verify your deployed version.
 
 ```ts
 // src/proxy.ts
@@ -166,15 +166,11 @@ import { type NextRequest, NextResponse } from "next/server"
 // Routes that require authentication
 const protectedRoutes = ["/dashboard", "/users", "/settings"]
 
-// Routes that redirect authenticated users away (login, register)
-const authRoutes = ["/login", "/register"]
-
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
   const token = request.cookies.get("access_token")?.value
 
-  const isProtectedRoute = protectedRoutes.some((route) => pathname.startsWith(route))
-  const isAuthRoute = authRoutes.some((route) => pathname.startsWith(route))
+  const isProtectedRoute = protectedRoutes.some((route) => (pathname === route || pathname.startsWith(route + "/")))
 
   // No token + protected route → redirect to login with return URL
   if (!token && isProtectedRoute) {
@@ -183,11 +179,7 @@ export function proxy(request: NextRequest) {
     return NextResponse.redirect(loginUrl)
   }
 
-  // Has token + auth route → redirect to dashboard
-  if (token && isAuthRoute) {
-    return NextResponse.redirect(new URL("/dashboard", request.url))
-  }
-
+  // A present cookie may be invalid; do not redirect away from login on that basis.
   return NextResponse.next()
 }
 
@@ -198,7 +190,7 @@ export const config = {
 ```
 
 **Proxy rules:**
-1. Proxy only reads cookies — never decodes JWTs in proxy (edge runtime has no Node.js crypto)
+1. Proxy should use cheap optimistic checks; a cookie's presence is not valid authentication
 2. Keep proxy fast — no DB calls, no external fetches
 3. Always set a `callbackUrl` on login redirect so users return after auth
 4. `config.matcher` must exclude static assets — proxy on images causes 404s
@@ -885,7 +877,7 @@ export async function createUserAction(formData: FormData) {
 
 ### Cache invalidation in Server Actions (Next.js 16)
 
-Use `updateTag()` inside Server Actions for read-your-writes cache invalidation. Use `revalidateTag()` only in route handlers and outside of actions.
+Use `updateTag()` inside Server Actions for read-your-writes cache invalidation. Use `revalidateTag(tag, 'max')` wherever stale-while-revalidate is desired; it also works in Server Actions.
 
 ```ts
 'use server'

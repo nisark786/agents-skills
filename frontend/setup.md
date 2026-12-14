@@ -575,7 +575,7 @@ import type { NextConfig } from "next"
 
 const nextConfig: NextConfig = {
   reactCompiler: true,       // stable in Next.js 16 — automatic memoization
-  useTypeScriptCli: true,    // use TypeScript 7 CLI — 10x faster type checking in builds
+  // Enable optional TypeScript CLI integration only if supported by this installed Next.js version.
   images: {
     remotePatterns: [],      // use remotePatterns — images.domains is deprecated
   },
@@ -665,3 +665,8 @@ Rule: **other features and pages import only from `index.ts`** — never from in
 5. **Never skip the `index.ts` barrel** in a feature — it enforces the public API boundary
 6. **Never mix Tailwind classes with inline styles** — pick one
 7. **Never import a feature from another feature** — shared logic goes to `src/lib/` or `src/hooks/`
+
+
+## Version compatibility gate
+
+Use a maintained Node LTS that satisfies every selected dependency's engines field; align local, CI and image runtime versions. Verify Next.js, React, TypeScript, MSW and test-runner peer dependencies before upgrading. A versioned lockfile and successful typecheck/build/test matrix are required; optional compiler flags and canary features must not be assumed stable.

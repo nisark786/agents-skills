@@ -232,15 +232,13 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # With TypeScript 7 + useTypeScriptCli: true in next.config.ts, next build
-      # runs TS7 (native Go port, 10x faster). tsc --noEmit still works for CI.
-      # Install: pnpm add -D typescript@^7.0.0
+      # Use the compiler supported by the locked dependency matrix.
       - name: Type check
         run: pnpm tsc --noEmit
 
@@ -263,7 +261,7 @@ jobs:
           version: 9
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
 
       - name: Install dependencies
@@ -291,7 +289,7 @@ jobs:
           version: 9
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
 
       - name: Install dependencies
@@ -326,7 +324,7 @@ jobs:
           version: 9
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
 
       - name: Install dependencies
@@ -413,7 +411,7 @@ jobs:
           version: 9
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
 
       - name: Install dependencies
@@ -898,7 +896,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
 
       - name: Install dependencies
@@ -1125,3 +1123,8 @@ Before every production deployment:
 - [ ] Sentry source maps uploading (verify in Sentry releases)
 - [ ] Rollback plan identified (previous deploy SHA noted)
 - [ ] On-call engineer aware of deployment window
+
+
+## Release safety gate
+
+Pin third-party actions to reviewed full commit SHAs; default to read-only GITHUB_TOKEN, elevate only per job, use OIDC for cloud credentials, and never run untrusted PR code with deployment secrets. Verify immutable image digests, SBOM/provenance and dependency scanning. Deploy gradually using health/SLO signals; rehearse rollback and backwards-compatible database migrations. Use reviewed revert PRs rather than direct pushes to protected main. Node 22 in examples is illustrative; use a maintained LTS compatible with the locked toolchain.

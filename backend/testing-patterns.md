@@ -468,3 +468,7 @@ uv run pytest --cov=app --cov-fail-under=80
 - [ ] `[REDIS_MOCK]` Redis operations use `fakeredis` in unit/integration tests
 - [ ] Coverage ≥ 80% enforced in CI
 - [ ] `uv run pytest` — all tests pass
+
+## High-risk verification gate
+
+Test the real migration path on an empty and representative upgraded database, not just metadata.create_all. Use isolated PostgreSQL/Redis via Testcontainers or CI services; simulate commit failure, concurrent refresh replay, cross-tenant access, duplicate webhooks, outbox lease recovery and cache failure. Use property-based tests for invariants and contract tests for OpenAPI compatibility. Avoid shared sessions in concurrent tests. Exercise backup/restore and rollback in an isolated environment. Coverage thresholds supplement, not replace, risk-based evidence.
