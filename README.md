@@ -18,3 +18,17 @@ Run `python3 scripts/validate_skills.py` and `python3 -m unittest discover -s te
 Examples are not guaranteed standalone applications; adapt to the actual project, verify dependencies and test before deployment.
 
 See [dependency compatibility policy](docs/compatibility-policy.md). Regression tests guard selected known documentation mistakes; they do not establish that all code examples compile or run.
+
+## Full-stack workflow
+
+- [fullstack](skills/fullstack/SKILL.md)
+- [requirements-engineering](skills/requirements-engineering/SKILL.md)
+- [api-contracts](skills/api-contracts/SKILL.md)
+- [data-engineering](skills/data-engineering/SKILL.md)
+- [authorization](skills/authorization/SKILL.md)
+- [database-evolution](skills/database-evolution/SKILL.md)
+- [production-readiness](skills/production-readiness/SKILL.md)
+- [debugging](skills/debugging/SKILL.md)
+- [code-review](skills/code-review/SKILL.md)
+
+See [API contract](docs/api-contract.md), [portable packaging](docs/packaging.md), and [runnable reference](examples/fullstack/README.md).

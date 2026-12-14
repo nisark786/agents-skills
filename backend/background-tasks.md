@@ -174,34 +174,11 @@ For standalone jobs unrelated to a database write, enqueue directly only after a
 
 ---
 
-## Step 5 — [BG_ARQ] [PROGRESS] Job status tracking
+## Step 5 — Authorized job submission and status
 
-```python
-# Enqueue and return job ID to client
-@router.post("/files/process", status_code=202)
-async def process_file(
-    file_key: str,
-    current_user: CurrentUser,
-):
-    pool = await get_arq_pool()
-    job = await pool.enqueue_job("process_file", file_key=file_key, user_id=str(current_user.id))
-    return {"job_id": job.job_id, "status": "queued"}
+Do not expose raw queue metadata or results. Create an application-owned job record with opaque ID, tenant, owner, operation ID and bounded public status. Authorize the input file by resource ID, enforce quota and persist the job plus outbox event atomically. Return 202 only after durable commit. A status endpoint MUST authenticate and query by authorized tenant and owner (or explicit delegated permission), then return a minimal DTO; unknown and unauthorized IDs use the same non-disclosing response. Results are separate authorized resources. Never accept arbitrary object-store keys or use the queue job ID as a capability.
 
-
-# Poll job status
-@router.get("/files/process/{job_id}")
-async def get_job_status(job_id: str):
-    pool = await get_arq_pool()
-    job = await pool.job(job_id)
-    if job is None:
-        raise NotFoundError("job_not_found", "Job not found")
-    info = await job.info()
-    return {
-        "job_id": job_id,
-        "status": info.status.value if info else "unknown",
-        "result": await job.result(timeout=0) if info and info.success else None,
-    }
-```
+Test anonymous and cross-tenant lookup, unauthorized file submission, worker failure, replay, queue outage and response-field redaction.
 
 ---
 

@@ -58,9 +58,8 @@ The single error type for all API failures. Defined in `src/lib/api-error.ts` (s
 import type { AxiosError } from "axios"
 
 interface ApiErrorResponse {
-  message: string
-  code?: string
-  errors?: Record<string, string[]>
+  error: { code: string; message: string; field: string | null }
+  request_id: string
 }
 
 export class ApiError extends Error {
@@ -108,10 +107,10 @@ export function parseApiError(error: unknown): ApiError {
   if (axiosError.response) {
     const { status, data } = axiosError.response
     return new ApiError(
-      data?.message ?? "An unexpected error occurred",
+      typeof data?.error?.message === "string" && status < 500 ? data.error.message : "An unexpected error occurred",
       status,
-      data?.code,
-      data?.errors ?? {},
+      typeof data?.error?.code === "string" ? data.error.code : undefined,
+      typeof data?.error?.field === "string" && typeof data.error.message === "string" && status === 422 ? { [data.error.field]: [data.error.message] } : {},
     )
   }
 
@@ -960,7 +959,7 @@ it("renders error boundary fallback on render error", () => {
 it("shows error display when API fails", async () => {
   server.use(
     http.get("*/users", () =>
-      HttpResponse.json({ message: "Service unavailable" }, { status: 503 }),
+      HttpResponse.json({ error: { code: "service_error", message: "Service unavailable", field: null }, request_id: "test-request" }, { status: 503 }),
     ),
   )
 
@@ -979,7 +978,7 @@ it("refetches when retry button is clicked", async () => {
 
   server.use(
     http.get("*/users", () =>
-      HttpResponse.json({ message: "Error" }, { status: 500 }),
+      HttpResponse.json({ error: { code: "service_error", message: "Error", field: null }, request_id: "test-request" }, { status: 500 }),
     ),
   )
 
@@ -1154,3 +1153,8 @@ Before marking any feature complete:
 - [ ] Error boundary tested — render crash shows fallback
 - [ ] MSW handler overrides used to test 500 and 404 states per component
 - [ ] Retry button tested — MSW handler replaced, re-fetch resolves correctly
+
+
+## Shared contract
+
+Use the canonical [full-stack API contract](../docs/api-contract.md). Reuse one parser in both skills; do not generate competing error classes. Runtime-check untrusted payloads, preserve cancellation and status/headers, and treat unknown gateway responses as generic failures. Generate client types from the actual backend OpenAPI artifact, not handwritten lookalikes.

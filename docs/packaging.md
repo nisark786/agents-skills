@@ -1,0 +1,3 @@
+# Portable skill packages
+
+Run python3 scripts/package_skills.py --output dist/skills from the repository root. Each generated skill directory includes its own SKILL.md, governance and a local references tree containing the maintained source references. The source remains canonical; do not edit generated packages. The packager refuses existing output to prevent accidental overwrites. Install only the relevant directories into the target agent's supported skill location; verify discovery and activation in the actual host. Packaging tests prove local link containment, not host compatibility. The bundles deliberately duplicate reference files to avoid external symlinks and missing sibling paths; agents should load only relevant references.

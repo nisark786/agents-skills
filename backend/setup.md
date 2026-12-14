@@ -849,49 +849,11 @@ class UserService:
 
 ### app/features/users/router.py
 
-```python
-import uuid
-from typing import Annotated
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy.ext.asyncio import AsyncSession
-from app.shared.dependencies import DbSession  # [PG]
-from app.features.users.repository import UserRepository
-from app.features.users.service import UserService
-from app.features.users.schema import UserCreate, UserUpdate, UserResponse, UserList
+User management is private by default. Do not register these endpoints until the authoritative principal dependency and operation-specific authorization service are implemented. Use explicit permissions (users:list, users:read, users:create, users:update), enforce tenant and object scope in every query and restrict writable/returned fields. Registration is a separate explicitly enabled flow, never an implicit public administrative create route. The service must enforce authorization as well as the route boundary; do not accept caller-supplied tenant or role as authority.
 
-router = APIRouter()
+Implement the contract in [authorization](../skills/authorization/SKILL.md), then verify anonymous requests, denied roles, cross-tenant IDs, mass assignment and privilege changes. The runnable teaching example in the repository demonstrates a narrower resource-ownership boundary, not a production identity service.
 
-
-def get_service(db: DbSession) -> UserService:  # [PG]
-    return UserService(UserRepository(db))
-
-
-ServiceDep = Annotated[UserService, Depends(get_service)]
-
-
-@router.get("/", response_model=UserList)
-async def list_users(
-    service: ServiceDep,
-    page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=100),
-):
-    return await service.list_users(page, page_size)
-
-
-@router.get("/{user_id}", response_model=UserResponse)
-async def get_user(user_id: uuid.UUID, service: ServiceDep):
-    return await service.get_user(user_id)
-
-
-@router.post("/", response_model=UserResponse, status_code=201)
-async def create_user(data: UserCreate, service: ServiceDep):
-    return await service.create_user(data)
-
-
-@router.patch("/{user_id}", response_model=UserResponse)
-async def update_user(user_id: uuid.UUID, data: UserUpdate, service: ServiceDep):
-    return await service.update_user(user_id, data)
-```
+---
 
 ### app/features/users/__init__.py
 

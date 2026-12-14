@@ -389,34 +389,7 @@ NEXT_PUBLIC_API_URL=https://your-api.com/api
 
 ## Step 9 — Create the API Client Layer
 
-Create `src/lib/api-client.ts`:
-
-```ts
-import axios, { type AxiosError, type AxiosResponse } from "axios"
-
-import { env } from "@/config/env"
-
-export const apiClient = axios.create({
-  baseURL: env.NEXT_PUBLIC_API_URL,
-  headers: {
-    "Content-Type": "application/json",
-  },
-  timeout: 10_000,
-  withCredentials: true, // Better Auth uses HttpOnly cookies — sent automatically
-})
-
-apiClient.interceptors.response.use(
-  (response: AxiosResponse) => response,
-  (error: AxiosError) => {
-    if (error.response?.status === 401) {
-      if (typeof window !== "undefined") {
-        window.location.href = "/login"
-      }
-    }
-    return Promise.reject(error)
-  },
-)
-```
+Use the single browser client in [api-integration.md](api-integration.md) and the [shared API contract](../docs/api-contract.md). The default same-origin BFF exposes /api and forwards only explicitly permitted routes to the backend; do not blindly forward cookies or arbitrary destinations. Do not add a competing base URL, global login redirect interceptor or generic token refresh endpoint. Generate types from the backend OpenAPI artifact and validate the selected runtime contract. Server-side requests must have request-local credentials and allowlisted upstreams.
 
 ---
 

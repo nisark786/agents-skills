@@ -86,7 +86,7 @@ class ErrorResponse(BaseModel):
     request_id: str
 ```
 
-Every error from every endpoint looks like this:
+The canonical application error envelope is shown below. Register handlers for domain errors, request validation, Starlette HTTPException (including 404/405), and unexpected errors; preserve security-relevant headers and normalize gateway errors at the client boundary:
 ```json
 {
   "error": {
@@ -390,3 +390,8 @@ async def delete_user(self, user_id: uuid.UUID) -> None:
 - [ ] `GET /nonexistent` returns `{"error": {"code": "...", "message": "..."}, "request_id": "..."}` with 404
 - [ ] `POST` with invalid body returns 422 with `field` populated
 - [ ] Unhandled `Exception` returns 500 with generic message, full traceback in logs only
+
+
+## Full-stack contract gate
+
+Follow [the canonical API contract](../docs/api-contract.md). Do not expose raw validation input or exception text; preserve WWW-Authenticate and Retry-After where applicable. Generate or validate request IDs at a trusted boundary. Test HTTPException and routing errors as well as domain errors; the earlier handler examples are partial and must be extended before claiming uniform responses.

@@ -50,9 +50,8 @@ Define a typed error class used throughout the entire app.
 import type { AxiosError } from "axios"
 
 interface ApiErrorResponse {
-  message: string
-  code?: string
-  errors?: Record<string, string[]>  // field-level validation errors from server
+  error: { code: string; message: string; field: string | null }
+  request_id: string
 }
 
 export class ApiError extends Error {
@@ -97,10 +96,10 @@ export function parseApiError(error: unknown): ApiError {
   if (axiosError.response) {
     const { status, data } = axiosError.response
     return new ApiError(
-      data?.message ?? "An unexpected error occurred",
+      typeof data?.error?.message === "string" && status < 500 ? data.error.message : "An unexpected error occurred",
       status,
-      data?.code,
-      data?.errors ?? {},
+      typeof data?.error?.code === "string" ? data.error.code : undefined,
+      typeof data?.error?.field === "string" && typeof data.error.message === "string" && status === 422 ? { [data.error.field]: [data.error.message] } : {},
     )
   }
 
@@ -697,7 +696,7 @@ import { http, HttpResponse } from "msw"
 it("shows error state when API fails", async () => {
   server.use(
     http.get("*/users", () => {
-      return HttpResponse.json({ message: "Internal server error" }, { status: 500 })
+      return HttpResponse.json({ error: { code: "service_error", message: "Internal server error", field: null }, request_id: "test-request" }, { status: 500 })
     }),
   )
 
@@ -955,3 +954,8 @@ Before marking any API integration complete, verify:
 - [ ] File uploads use `multipart/form-data` and a longer timeout
 - [ ] Server-side fetches use the same API functions — no duplicate fetch logic
 - [ ] Errors surfaced to users via `ErrorDisplay` or toast — never swallowed
+
+
+## Shared contract
+
+Use the canonical [full-stack API contract](../docs/api-contract.md). Reuse one parser in both skills; do not generate competing error classes. Runtime-check untrusted payloads, preserve cancellation and status/headers, and treat unknown gateway responses as generic failures. Generate client types from the actual backend OpenAPI artifact, not handwritten lookalikes.
