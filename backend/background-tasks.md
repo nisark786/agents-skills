@@ -374,8 +374,9 @@ async def send_verification_email(ctx: dict, user_id: str) -> None:
     redis = await get_redis()
     lock_key = f"task_lock:verification_email:{user_id}"
 
-    # Idempotency lock — skip if already sent in last 10 minutes
-    if await redis.get(lock_key):
+    # Atomic idempotency lock — SET NX EX in one command prevents TOCTOU race
+    acquired = await redis.set(lock_key, "1", nx=True, ex=600)
+    if not acquired:
         logger.info("task_skipped_already_done", user_id=user_id)
         return
 
@@ -383,9 +384,6 @@ async def send_verification_email(ctx: dict, user_id: str) -> None:
     db: AsyncSession = ctx["db"]
     user = await UserRepository(db).get_by_id(uuid.UUID(user_id))
     await email_client.send(to=user.email, subject="Verify your email", body="...")
-
-    # Set lock — prevents duplicate sends for 10 minutes
-    await redis.set(lock_key, "1", ex=600)
 ```
 
 ---

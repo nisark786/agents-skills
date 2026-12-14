@@ -103,14 +103,21 @@ class BaseRepository(Generic[ModelT]):
         return result.scalar_one() > 0
 
     async def get_or_create(self, defaults: dict[str, Any] | None = None, **kwargs: Any) -> tuple[ModelT, bool]:
+        from sqlalchemy.exc import IntegrityError
         conditions = [getattr(self.model, k) == v for k, v in kwargs.items()]
         result = await self._db.execute(select(self.model).where(*conditions))
         instance = result.scalar_one_or_none()
         if instance:
             return instance, False
         create_kwargs = {**kwargs, **(defaults or {})}
-        instance = await self.create(**create_kwargs)
-        return instance, True
+        try:
+            instance = await self.create(**create_kwargs)
+            return instance, True
+        except IntegrityError:
+            # Another request inserted between our SELECT and INSERT — re-fetch
+            await self._db.rollback()
+            result = await self._db.execute(select(self.model).where(*conditions))
+            return result.scalar_one(), False
 ```
 
 **Rules:**
@@ -309,9 +316,27 @@ class Post(BaseModel):
 Add to the repository:
 
 ```python
+import uuid
 from datetime import UTC, datetime
 
 class SoftDeleteRepository(BaseRepository[ModelT]):
+
+    async def get_by_id(self, record_id: uuid.UUID, include_deleted: bool = False) -> ModelT | None:
+        stmt = select(self.model).where(self.model.id == record_id)
+        if not include_deleted:
+            stmt = stmt.where(self.model.deleted_at.is_(None))
+        result = await self._db.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def get_or_404(self, record_id: uuid.UUID, include_deleted: bool = False) -> ModelT:
+        from fastapi import HTTPException, status
+        instance = await self.get_by_id(record_id, include_deleted=include_deleted)
+        if instance is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"{self.model.__name__} not found",
+            )
+        return instance
 
     async def list(self, page: int = 1, page_size: int = 20, include_deleted: bool = False):
         order = self.model.created_at.desc()
@@ -353,7 +378,7 @@ class SoftDeleteRepository(BaseRepository[ModelT]):
 ```python
 # app/features/posts/model.py
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from beanie import Document, Indexed
 from pydantic import Field
 
@@ -363,8 +388,8 @@ class Post(Document):
     content: str
     author_id: uuid.UUID
     is_published: bool = False
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     class Settings:
         name = "posts"
@@ -398,20 +423,22 @@ class PostRepository:
         return post
 
     async def update(self, post: Post, **kwargs) -> Post:
-        from datetime import datetime
-        kwargs["updated_at"] = datetime.utcnow()
+        from datetime import UTC, datetime
+        kwargs["updated_at"] = datetime.now(UTC)
         await post.set(kwargs)
         return post
 
     async def delete(self, post: Post) -> None:
         await post.delete()
 
-    async def upsert(self, filter_kwargs: dict, update_kwargs: dict) -> Post:
-        existing = await Post.find_one(filter_kwargs)
+    async def upsert(self, filter_expr, create_kwargs: dict, update_kwargs: dict) -> Post:
+        # filter_expr must be a Beanie expression, e.g. Post.slug == slug
+        # find_one() does NOT accept a plain dict — use column expressions
+        existing = await Post.find_one(filter_expr)
         if existing:
             await existing.set(update_kwargs)
             return existing
-        return await self.create(**filter_kwargs, **update_kwargs)
+        return await self.create(**create_kwargs)
 ```
 
 Aggregation pipeline for complex queries:

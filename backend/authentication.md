@@ -305,15 +305,16 @@ class AuthService:
                 detail="Refresh token revoked or expired",
             )
 
-        # Rotate: revoke old, issue new
-        # [REDIS]
-        await revoke_refresh_token(user_id, jti)
-
+        # Rotate: issue new FIRST, store, THEN revoke old
+        # (if store fails, user can retry with original token — not permanently locked out)
         new_access = create_access_token(user_id)
         new_refresh, new_jti = create_refresh_token(user_id)
 
-        # [REDIS]
+        # [REDIS] 1. Store new token before revoking old
         await store_refresh_token(user_id, new_jti)
+
+        # [REDIS] 2. Only revoke old after new is safely stored
+        await revoke_refresh_token(user_id, jti)
 
         return TokenResponse(access_token=new_access, refresh_token=new_refresh)
 
@@ -324,6 +325,13 @@ class AuthService:
             await revoke_refresh_token(payload["sub"], payload["jti"])
         except HTTPException:
             pass  # already invalid — treat as logged out
+
+    # NOTE — access token denylist [REDIS]:
+    # Short-lived access tokens (≤30 min) are acceptable without a denylist for most apps.
+    # If you need instant access token invalidation on logout, store revoked JTIs in Redis:
+    #   await redis.setex(f"denied_access:{payload['jti']}", access_token_ttl, "1")
+    # Then in decode_token or get_current_user, check:
+    #   if await redis.exists(f"denied_access:{jti}"): raise CREDENTIALS_EXCEPTION
 ```
 
 ---
@@ -406,14 +414,22 @@ async def me(current_user: CurrentUser) -> UserResponse:
 # google_client_secret: str
 # google_redirect_uri: str = "http://localhost:8000/auth/google/callback"
 
+# app/main.py — add BEFORE including the oauth_router:
+# from starlette.middleware.sessions import SessionMiddleware
+# app.add_middleware(SessionMiddleware, secret_key=settings.secret_key)
+# authlib uses request.session (server-side session) to store the OAuth state parameter
+
 # app/features/auth/oauth.py
+import secrets
 from authlib.integrations.starlette_client import OAuth, OAuthError
 from starlette.requests import Request
 from starlette.responses import RedirectResponse
 from fastapi import APIRouter, HTTPException, status
 from app.core.config import settings
+from app.core.security import create_access_token, create_refresh_token, hash_password
 from app.features.users.repository import UserRepository
 from app.features.auth.service import AuthService
+from app.features.auth.token_store import store_refresh_token  # [REDIS]
 from app.shared.dependencies import DbSession
 
 oauth = OAuth()
@@ -454,7 +470,7 @@ async def google_callback(request: Request, db: DbSession):
         user = await repo.create(
             email=userinfo["email"],
             full_name=userinfo.get("name", ""),
-            hashed_password="",  # no password for OAuth users
+            hashed_password=hash_password(secrets.token_hex(32)),  # unguessable placeholder; no login path exists
             is_verified=True,
             oauth_provider="google",
             oauth_sub=userinfo["sub"],
@@ -464,7 +480,6 @@ async def google_callback(request: Request, db: DbSession):
         if not user.oauth_sub:
             await repo.update(user, oauth_provider="google", oauth_sub=userinfo["sub"])
 
-    service = AuthService(repo)
     access_token = create_access_token(str(user.id))
     refresh_token, jti = create_refresh_token(str(user.id))
     await store_refresh_token(str(user.id), jti)

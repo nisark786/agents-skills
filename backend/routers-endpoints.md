@@ -124,12 +124,11 @@ async def get_user(user_id: uuid.UUID, service: ServiceDep):
 ### PATCH — exclude unset fields
 
 ```python
-@router.patch("/{id}", response_model=UserResponse)
+@router.patch("/{id}", response_model=UserResponse, response_model_exclude_unset=True)
 async def update_user(
     user_id: uuid.UUID,
     data: UserUpdate,
     service: ServiceDep,
-    response_model_exclude_unset: bool = True,  # only return fields that were set
 ):
     return await service.update_user(user_id, data)
 ```
@@ -360,6 +359,7 @@ app = FastAPI(
 ```python
 # app/features/posts/router.py
 import uuid
+from datetime import datetime
 from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Path, Body, Response, status
 from app.shared.dependencies import CurrentUser, DbSession, Pagination  # [AUTH]
@@ -406,7 +406,7 @@ async def list_posts(
 )
 async def get_post(
     post_id: uuid.UUID = Path(..., description="Post UUID"),
-    service: ServiceDep = Depends(get_service),  # explicit when no other deps
+    service: ServiceDep,
 ):
     return await service.get_post(post_id)
 

@@ -284,6 +284,7 @@ class Settings(BaseSettings):
 
     # [APIKEY]
     api_key_header: str = "X-API-Key"
+    api_key: str                        # generate: openssl rand -hex 32
 
     # [TENANT]
     tenant_header: str = "X-Tenant-ID"
@@ -328,6 +329,9 @@ SECRET_KEY=changeme-generate-with-openssl-rand-hex-32
 ALGORITHM=HS256
 ACCESS_TOKEN_EXPIRE_MINUTES=30
 REFRESH_TOKEN_EXPIRE_DAYS=7
+
+# [APIKEY]
+API_KEY=changeme-generate-with-openssl-rand-hex-32
 ```
 
 ---
@@ -660,7 +664,11 @@ def create_app() -> FastAPI:
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"] if settings.debug else ["https://yourdomain.com"],
+        allow_origins=(
+            ["http://localhost:3000", "http://localhost:5173"]
+            if settings.debug
+            else ["https://yourdomain.com"]
+        ),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -759,7 +767,7 @@ async def get_current_user(
     return user
 
 
-CurrentUser = Annotated[object, Depends(get_current_user)]
+CurrentUser = Annotated[User, Depends(get_current_user)]
 ```
 
 ### app/features/users/model.py [PG]

@@ -149,9 +149,7 @@ async def update_user(
     # 2. Invalidate cache — delete, never update
     await redis.delete(user_key(user_id))
 
-    # 3. Optionally: pre-populate cache with fresh data
     response = UserResponse.model_validate(updated)
-    await redis.set(user_key(user_id), response.model_dump_json(), ex=300)
     return response
 
 
@@ -190,13 +188,22 @@ def cached(key_fn: Callable[..., str], ttl: int = 300):
     def decorator(func: Callable) -> Callable:
         @wraps(func)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
-            redis: aioredis.Redis = await get_redis()
-            cache_key = key_fn(*args, **kwargs)
-            hit = await redis.get(cache_key)
-            if hit:
-                return json.loads(hit)
+            try:
+                redis: aioredis.Redis = await get_redis()
+                cache_key = key_fn(*args, **kwargs)
+                hit = await redis.get(cache_key)
+                if hit:
+                    return json.loads(hit)
+            except Exception:
+                return await func(*args, **kwargs)  # Redis down — fall through to source
+
             result = await func(*args, **kwargs)
-            await redis.set(cache_key, json.dumps(result), ex=ttl)
+            try:
+                # Pydantic models serialise via model_dump_json(); plain dicts/primitives use json.dumps()
+                serialised = result.model_dump_json() if hasattr(result, "model_dump_json") else json.dumps(result)
+                await redis.set(cache_key, serialised, ex=ttl)
+            except Exception:
+                pass  # Cache write failure is non-fatal
             return result
         return wrapper
     return decorator
