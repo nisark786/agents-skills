@@ -1,6 +1,6 @@
 # FastAPI Backend Skill Set — Index
 
-Python + FastAPI production skill set. All skills are opinionated, prescriptive, and agent-ready. Each skill begins with an **Intake** section — the agent asks the user questions first, then follows only the steps that apply.
+Python + FastAPI production skill set. References are conditional defaults. Inspect existing project evidence before asking unresolved material questions. Apply only relevant sections.
 
 ## Stack
 FastAPI ≥0.121.0 for function-scoped dependencies · Python 3.13 · Pydantic v2 · SQLAlchemy 2.0 (async) · asyncpg · Alembic · Redis · ARQ · pytest + pytest-asyncio · httpx · uv
@@ -24,13 +24,13 @@ FastAPI ≥0.121.0 for function-scoped dependencies · Python 3.13 · Pydantic v
 | [authentication.md](./authentication.md) | JWT access/refresh tokens, First-party login and OIDC Authorization Code + PKCE, login/logout/refresh endpoints, RBAC roles, `Can` permission dep, Google/GitHub OAuth2 option |
 | [crud-patterns.md](./crud-patterns.md) | Generic repository base, async CRUD operations, offset + keyset pagination, filtering, sorting, bulk insert/update/delete, soft delete |
 | [file-uploads.md](./file-uploads.md) | Multipart form uploads, magic byte validation, S3/R2 presigned URL flow, upload progress, Vercel Blob option, delete patterns |
-| [websockets.md](./websockets.md) | WebSocket endpoint, ConnectionManager (rooms/broadcast), JWT auth over WS, graceful disconnect handling, heartbeat/ping-pong |
+| [websockets.md](./websockets.md) | WebSocket endpoint, ConnectionManager (rooms/broadcast), authorized session or single-use connection ticket, graceful disconnect handling, heartbeat/ping-pong |
 
 ### Reliability
 | File | What it covers |
 |------|---------------|
-| [error-handling.md](./error-handling.md) | AppException hierarchy, global exception handlers, structured error responses (`{ detail, code, field_errors }`), request ID logging, Sentry integration |
-| [validation-middleware.md](./validation-middleware.md) | CORS, trusted hosts, rate limiting (Redis sliding window), security headers (CSP, HSTS), request size limits, input sanitisation |
+| [error-handling.md](./error-handling.md) | AppException hierarchy, global exception handlers, structured error responses (`{ error: { code, message, field }, request_id }`), request ID logging, Sentry integration |
+| [validation-middleware.md](./validation-middleware.md) | CORS, trusted hosts, rate limiting (Redis rate limiting), security headers (CSP, HSTS), request size limits, input sanitisation |
 | [caching.md](./caching.md) | Redis cache-aside pattern, `@cached` decorator, cache invalidation, TTL strategy, cache key namespacing, avoid stale reads |
 | [background-tasks.md](./background-tasks.md) | FastAPI `BackgroundTasks` (simple), ARQ job definitions, retries, exponential backoff, scheduled jobs (cron), Celery option, job monitoring |
 
@@ -45,7 +45,7 @@ FastAPI ≥0.121.0 for function-scoped dependencies · Python 3.13 · Pydantic v
 
 ## How to use these skills
 
-Each skill is a **standalone instruction set** for an agent. When starting a task:
+Each reference is on-demand guidance subordinate to the persistent rules. When starting a task:
 
 1. Identify which skill(s) apply
 2. Load the relevant skill(s) into context
@@ -57,7 +57,7 @@ Each skill is a **standalone instruction set** for an agent. When starting a tas
 
 | Working on | Also read |
 |------------|-----------|
-| New project | `setup.md` only — it covers everything for first run |
+| New project | `setup.md` + relevant architecture, authorization and verification skills; fullstack for cross-layer work |
 | Any endpoint | `routers-endpoints.md` + `dependency-injection.md` |
 | DB model | `models-schemas.md` + `database.md` |
 | Auth | `authentication.md` + `dependency-injection.md` |

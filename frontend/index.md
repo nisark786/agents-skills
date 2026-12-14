@@ -3,7 +3,7 @@
 React + Next.js 16 App Router production skill set. Skills provide defaults and examples, subordinate to security invariants, project requirements and version-verified documentation.
 
 ## Stack
-Next.js 16 · Supported TypeScript (strict) · Tailwind CSS v4 · shadcn/ui · Zustand v5 · TanStack Query v5 · React Hook Form + Zod v4 · Vitest v5 + Playwright · Better Auth · pnpm
+Next.js 16 · Supported TypeScript (strict) · Tailwind CSS v4 · shadcn/ui · Zustand v5 · TanStack Query v5 · React Hook Form + Zod v4 · compatible Vitest + Playwright · project-selected identity authority · pnpm
 
 ---
 
@@ -20,17 +20,17 @@ Next.js 16 · Supported TypeScript (strict) · Tailwind CSS v4 · shadcn/ui · Z
 ### Data & API
 | File | What it covers |
 |------|---------------|
-| [api-integration.md](./api-integration.md) | Axios client, token refresh queue, ApiError class, query key factories, pagination, file uploads, MSW v3 mocking, retry logic |
+| [api-integration.md](./api-integration.md) | Axios client, explicit session contract, ApiError class, query key factories, pagination, file uploads, MSW v3 mocking, retry logic |
 | [data-fetching-patterns.md](./data-fetching-patterns.md) | 'use cache' directive, cacheTag/revalidateTag, parallel fetches, Suspense streaming, TanStack Query prefetch/hydrate, revalidation strategies |
 | [server-actions.md](./server-actions.md) | ActionResult pattern, useActionState, useFormStatus, useOptimistic, file uploads, progressive enhancement, security rules, redirect() placement |
 | [forms-validation.md](./forms-validation.md) | Zod v4 schema design, React Hook Form, every field type, field arrays, multi-step forms, async validation, server error mapping |
 | [data-tables.md](./data-tables.md) | TanStack Table v8, server-side sort/filter/pagination, skeleton loading, row selection, CSV export, aria-sort accessibility |
-| [realtime-patterns.md](./realtime-patterns.md) | Decision tree (polling → SSE → WebSocket), TanStack Query polling, SSE route handler, Zustand WebSocket store, optimistic updates |
+| [realtime-patterns.md](./realtime-patterns.md) | Decision tree (polling → SSE → WebSocket), TanStack Query polling, SSE route handler, subscription-scoped socket lifecycle, optimistic updates |
 
 ### UI & Experience
 | File | What it covers |
 |------|---------------|
-| [routing-navigation.md](./routing-navigation.md) | App Router, proxy.ts auth gate, loading/error states, dynamic routes, parallel/intercepting routes, 'use cache', updateTag, root params |
+| [routing-navigation.md](./routing-navigation.md) | App Router, Proxy optimistic routing boundary, loading/error states, dynamic routes, parallel/intercepting routes, 'use cache', updateTag, root params |
 | [performance-optimization.md](./performance-optimization.md) | Web Vitals targets, React Compiler, Turbopack, cacheComponents, View Transitions, next/image, next/font, virtualization, CLS/INP fixes |
 | [accessibility.md](./accessibility.md) | WCAG 2.2 AA, semantic HTML, ARIA rules, keyboard navigation, focus management, live regions, colour/contrast, motion, axe testing |
 | [error-handling.md](./error-handling.md) | Error classification, ApiError, catchError(), React error boundaries, TanStack Query errors, ActionResult, useOffline(), recovery patterns |
@@ -39,9 +39,9 @@ Next.js 16 · Supported TypeScript (strict) · Tailwind CSS v4 · shadcn/ui · Z
 | File | What it covers |
 |------|---------------|
 | [authentication-patterns.md](./authentication-patterns.md) | Better Auth setup, token storage strategy, proxy.ts middleware, server session, RBAC, Can component, custom JWT option, security checklist |
-| [testing-patterns.md](./testing-patterns.md) | Testing pyramid, unit/hook/component/integration tests, MSW v3, Vitest v5, Playwright E2E, instant() navigation helper |
+| [testing-patterns.md](./testing-patterns.md) | Testing pyramid, unit/hook/component/integration tests, MSW v3, Vitest v5, Playwright E2E, version-verified navigation tests |
 | [storybook.md](./storybook.md) | Storybook 8, story anatomy, interaction tests (play), MSW per-story handlers, accessibility stories, Chromatic CI |
-| [analytics-monitoring.md](./analytics-monitoring.md) | Sentry setup, captureError, PostHog analytics + feature flags, Web Vitals reporting, /api/health, ad-blocker proxy rewrites |
+| [analytics-monitoring.md](./analytics-monitoring.md) | Sentry setup, captureError, PostHog analytics + feature flags, Web Vitals reporting, /api/health, consent-respecting telemetry proxy |
 
 ### Features & Integrations
 | File | What it covers |
@@ -62,7 +62,7 @@ Next.js 16 · Supported TypeScript (strict) · Tailwind CSS v4 · shadcn/ui · Z
 
 ## How to use these skills
 
-Each skill is a **standalone instruction set** for an agent. When starting a task:
+Each reference is on-demand guidance subordinate to the persistent rules. When starting a task:
 
 1. Identify which skill(s) apply
 2. Load the relevant skill(s) into context

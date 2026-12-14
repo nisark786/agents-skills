@@ -1,8 +1,39 @@
 ---
 name: verification
-description: Verify implementations, review changes, build tests, validate compatibility and evaluate coding-agent behavior.
+description: "Plan or execute tests, compatibility checks and evidence-based completion for implementation changes. Don't use to replace feature implementation; use code-review for independent diff review."
 ---
 
 # verification
 
-Read [governance](../../AGENTS.md). Define executable acceptance criteria and risk-based tests. Use unit/property tests for invariants, integration tests with real dependencies, contract tests for APIs and E2E for critical journeys. Include negative auth, cross-tenant, concurrency, commit failure, replay, recovery, accessibility and performance tests as applicable. Check migration upgrades and rollback. Use representative workload baselines rather than claiming optimization from code inspection. Run locked build, type, lint and security checks. Do not change tests solely to hide failures. Report exact commands, results and unverified areas; never claim tests passed if not run. Evaluate the agent with [scenarios](../../evaluations/scenarios.md) and independent review.
+## Activation
+Plan or execute tests, compatibility checks and evidence-based completion for implementation changes. Don't use to replace feature implementation; use code-review for independent diff review. If explicitly requested, honor the task scope; combine skills only when the changed boundary requires them.
+
+## Inspect first
+Identify changed behavior, project test commands, risk, acceptance criteria and available environments. Follow the [persistent engineering rules](../../AGENTS.md); do not replace existing project conventions without justification.
+
+## Decision tree
+Unit tests for local invariants; real integration for boundaries; E2E for critical journeys; load/security tests for material risks.
+
+## Workflow
+1. Map acceptance criteria to positive and negative tests.
+2. Execute relevant existing and new checks; inspect failures, fix root causes and rerun.
+3. Report exact commands, results, coverage limitations and residual risk.
+
+## Mandatory rules
+Never fabricate results; tests must exercise intended behavior, not merely implementation details.
+
+## Prohibited behaviors
+Do not delete failing tests to hide regressions or treat lint as integration evidence.
+
+## Conditional references
+Open only the matching reference(s); do not read the whole library by default. If a reference conflicts with an invariant or installed-version evidence, resolve the conflict before copying its example.
+- [testing-patterns.md](../../frontend/testing-patterns.md) — UI tests.
+- [testing-patterns.md](../../backend/testing-patterns.md) — API and database tests.
+- [compatibility-policy.md](../../docs/compatibility-policy.md) — version evidence.
+- [scenarios.md](../../evaluations/scenarios.md) — agent evaluation only.
+
+## Verification gates
+Completion requires observed passing relevant checks or explicit unverified status with reason.
+
+## Completion criteria
+Report changed files or review findings, relevant decisions, actual verification results and unresolved risks. Do not claim completion of unexecuted checks. For read-only tasks do not modify project files.

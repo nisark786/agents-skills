@@ -1,41 +1,92 @@
-"""Package canonical skills; copy only Markdown and explicitly supported examples."""
+"""Generate selective standalone skills and a separate Antigravity always-on rule."""
 from pathlib import Path
 import argparse
 import re
-import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
+LINK = re.compile(r"\]\(([^)\s]+)\)")
+FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})(.*)$")
+
+def local_links(text):
+    fence = None
+    for line in text.splitlines():
+        match = FENCE.match(line)
+        if match:
+            mark, rest = match.groups()
+            if fence is None:
+                fence = mark
+            elif mark[0] == fence[0] and len(mark) >= len(fence) and not rest.strip():
+                fence = None
+            continue
+        if not fence:
+            yield from LINK.findall(line)
+
+def local_target(root, source, link):
+    if "://" in link or link.startswith(("#", "mailto:")):
+        return None
+    target = (source.parent / link.split("#", 1)[0]).resolve()
+    if not target.is_relative_to(root):
+        raise ValueError(f"Reference outside repository: {source}: {link}")
+    return target
 
 def package(root: Path, output: Path) -> None:
-    root = root.resolve()
-    output = output.resolve()
+    root, output = root.resolve(), output.resolve()
     for folder in ("frontend", "backend", "docs", "evaluations", "skills", "examples"):
         if output.is_relative_to(root / folder):
             raise ValueError("Output cannot be inside a source tree")
     output.mkdir(parents=True, exist_ok=False)
-    for skill in sorted((root / "skills").glob("*/SKILL.md")):
-        dest = output / skill.parent.name
+    for entry in sorted((root / "skills").glob("*/SKILL.md")):
+        dest = output / entry.parent.name
         refs = dest / "references"
         refs.mkdir(parents=True)
-        for folder in ("frontend", "backend", "docs", "evaluations", "skills"):
-            for source in (root / folder).rglob("*.md"):
-                if source.is_symlink():
-                    raise ValueError("Symlinks are not supported")
-                target = refs / source.relative_to(root)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, target)
-        # Copy example documentation only, not local credentials, environments or build output.
-        for source in (root / "examples").glob("*/README.md"):
-            target = refs / source.relative_to(root)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-        for name in ("AGENTS.md", "README.md"):
-            shutil.copy2(root / name, refs / name)
-        content = skill.read_text(encoding="utf-8")
-        content = re.sub(r'\]\(\.\./\.\./', '](references/', content)
-        (dest / "SKILL.md").write_text(content, encoding="utf-8")
+        # Traverse only the explicit Markdown dependency graph. Preserve linked
+        # reference content but flatten names so primary links are one level deep.
+        pending = [entry]
+        mapping = {entry.resolve(): dest / "SKILL.md"}
+        while pending:
+            source = pending.pop()
+            for link in local_links(source.read_text(encoding="utf-8")):
+                target = local_target(root, source, link)
+                if target is None or target.suffix.lower() != ".md":
+                    continue
+                if not target.is_file():
+                    raise ValueError(f"Missing Markdown reference: {source}: {link}")
+                if target not in mapping:
+                    filename = "--".join(target.relative_to(root).parts)
+                    mapping[target] = refs / filename
+                    pending.append(target)
+        for source, target in mapping.items():
+            content = source.read_text(encoding="utf-8")
+            links = set(local_links(content))
+            def rewrite(match):
+                link = match.group(1)
+                if link not in links:
+                    return match.group(0)
+                referenced = local_target(root, source, link)
+                if referenced not in mapping:
+                    return match.group(0)
+                import os
+                relative = Path(os.path.relpath(mapping[referenced], target.parent)).as_posix()
+                fragment = "#" + link.split("#", 1)[1] if "#" in link else ""
+                return "](" + relative + fragment + ")"
+            target.write_text(LINK.sub(rewrite, content), encoding="utf-8")
+
+def stage_antigravity(root: Path, output: Path) -> None:
+    output = output.resolve()
+    if output.exists():
+        raise FileExistsError(output)
+    agents = output / ".agents"
+    package(root, agents / "skills")
+    rules = agents / "rules"
+    rules.mkdir()
+    (rules / "principal-engineering.md").write_text(
+        "---\ntrigger: always_on\n---\n\n" + (root / "AGENTS.md").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, required=True)
-    package(ROOT, parser.parse_args().output)
+    parser.add_argument("--antigravity", action="store_true", help="Stage .agents/skills and always-on rule")
+    args = parser.parse_args()
+    (stage_antigravity if args.antigravity else package)(ROOT, args.output)

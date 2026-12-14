@@ -2,7 +2,7 @@
 
 Version-aware frontend and backend reference library for AI coding agents.
 
-Start with [AGENTS.md](AGENTS.md). For domain-specific material use [frontend/index.md](frontend/index.md) or [backend/index.md](backend/index.md). Discoverable entry points live under skills/; their relative links point to the existing library, which should remain available when installing these skills.
+Start with [AGENTS.md](AGENTS.md). For domain-specific material use [frontend/index.md](frontend/index.md) or [backend/index.md](backend/index.md). Discoverable entry points live under skills/; generate portable packages rather than copying raw source directories.
 
 - [Architecture](skills/architecture/SKILL.md)
 - [Frontend](skills/frontend/SKILL.md)
@@ -34,3 +34,7 @@ See [dependency compatibility policy](docs/compatibility-policy.md). Regression 
 See [API contract](docs/api-contract.md), [portable packaging](docs/packaging.md), and [runnable reference](examples/fullstack/README.md).
 
 See also the [PostgreSQL and Next.js integration fixture](examples/postgres-stack/README.md).
+
+## Agent installation
+
+Generate the Antigravity workspace layout with `python3 scripts/package_skills.py --antigravity --output dist/antigravity`. Review and copy the staged rule and selected skills without overwriting existing project instructions. See [installation guide](docs/packaging.md). The reference applications are optional evidence, not required components of the agent installation.

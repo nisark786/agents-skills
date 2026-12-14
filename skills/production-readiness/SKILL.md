@@ -1,10 +1,38 @@
 ---
 name: production-readiness
-description: Gate deployment on security, reliability, observability, performance, operational and rollback evidence.
+description: "Review release readiness, deployment safety, rollback, observability and operational evidence. Don't use for routine local edits without release intent (verification); do not deploy just because this skill activates."
 ---
 
 # production-readiness
 
-Define release criteria and owners. Require locked dependencies, reviewed artifacts, least privilege, secrets rotation, negative authorization tests, real integration and E2E tests, accessible flows, migration compatibility, capacity and SLO budgets. Verify health/readiness, telemetry redaction, alerting, graceful drain, recovery drill, rollback and canary signals. Record exact commands/results and residual risks. Do not claim production certification from structural CI. Require approval for deployment, destructive changes and merges.
+## Activation
+Review release readiness, deployment safety, rollback, observability and operational evidence. Don't use for routine local edits without release intent (verification); do not deploy just because this skill activates. If explicitly requested, honor the task scope; combine skills only when the changed boundary requires them.
 
-Read [engineering governance](../../AGENTS.md).
+## Inspect first
+Read release scope, environments, CI results, migrations, dependencies, SLOs and approval policy. Follow the [persistent engineering rules](../../AGENTS.md); do not replace existing project conventions without justification.
+
+## Decision tree
+Critical gate fails → block release; noncritical risk → document owner/acceptance; deploy only with authorization.
+
+## Workflow
+1. Review security, locked builds, migration compatibility, integration tests and artifact provenance.
+2. Verify readiness, graceful drain, observability, capacity and recovery/rollback plan.
+3. Report release decision and evidence; request explicit authorization for deployment.
+
+## Mandatory rules
+Never certify production readiness solely from structural CI.
+
+## Prohibited behaviors
+Do not deploy, merge or perform irreversible changes without appropriate authorization.
+
+## Conditional references
+Open only the matching reference(s); do not read the whole library by default. If a reference conflicts with an invariant or installed-version evidence, resolve the conflict before copying its example.
+- [deployment.md](../../backend/deployment.md) — backend release.
+- [deployment-ci.md](../../frontend/deployment-ci.md) — frontend release.
+- [compatibility-policy.md](../../docs/compatibility-policy.md) — dependency evidence.
+
+## Verification gates
+Record gates passed, failed or unverified; distinguish release recommendation from execution.
+
+## Completion criteria
+Report changed files or review findings, relevant decisions, actual verification results and unresolved risks. Do not claim completion of unexecuted checks. For read-only tasks do not modify project files.
