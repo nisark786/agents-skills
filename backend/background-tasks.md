@@ -161,52 +161,16 @@ class WorkerSettings:
 
 ---
 
-## Step 4 — [BG_ARQ] Enqueue jobs from API
+## Step 4 — Enqueue safely from API
 
-```python
-# app/core/arq.py
-from arq import create_pool
-from arq.connections import ArqRedis, RedisSettings
-from app.core.config import settings
+For work coupled to a database write, insert an outbox row in the same unit of work as the business record. The endpoint returns only after commit; a separate publisher claims committed rows using bounded leases, publishes the stable operation ID, and records delivery. Consumers deduplicate by operation ID. Never enqueue a welcome-email job inside an uncommitted user creation transaction.
 
-_arq_pool: ArqRedis | None = None
+Application-specific pseudocode:
+- Begin transaction; create user; insert outbox event with unique operation ID and minimal payload; commit.
+- Publisher claims available events, commits claim, sends to queue with stable job ID, records success or retry using ownership token.
+- Worker uses per-job session and durable deduplication; external provider idempotency or reconciliation is mandatory.
 
-
-async def get_arq_pool() -> ArqRedis:
-    global _arq_pool
-    if _arq_pool is None:
-        _arq_pool = await create_pool(RedisSettings.from_dsn(str(settings.redis_url)))
-    return _arq_pool
-
-
-async def close_arq_pool() -> None:
-    global _arq_pool
-    if _arq_pool:
-        await _arq_pool.aclose()
-        _arq_pool = None
-```
-
-Add to `lifespan` in `main.py`:
-```python
-from app.core.arq import close_arq_pool
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    yield
-    await close_arq_pool()  # shutdown
-```
-
-Enqueue from a router or service:
-```python
-from app.core.arq import get_arq_pool
-
-@router.post("/", response_model=UserResponse, status_code=201)
-async def create_user(data: UserCreate, service: ServiceDep):
-    user = await service.create_user(data)
-    pool = await get_arq_pool()
-    await pool.enqueue_job("send_email", to=user.email, subject="Welcome!", body="...")
-    return user
-```
+For standalone jobs unrelated to a database write, enqueue directly only after authorization, quota and input validation; handle queue failure explicitly. Own the ARQ pool in application lifespan, not a lazy unsynchronized global. For user-visible job status, persist owner and tenant and authorize status lookup; a random job ID is not a permission boundary.
 
 ---
 

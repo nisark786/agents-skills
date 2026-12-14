@@ -684,43 +684,9 @@ This demonstrates the Router → Service → Repository pattern that every featu
 
 ### app/shared/dependencies.py
 
-```python
-from typing import Annotated
-from fastapi import Depends
-from sqlalchemy.ext.asyncio import AsyncSession
+Use the function-scoped DbSession alias from [dependency-injection.md](dependency-injection.md) and its authoritative session verification contract. Do not create a second token-only authentication dependency. Define CurrentUser only after implementing session ownership, expiry, revocation, user status and authorization-version checks. The setup scaffold must not expose protected endpoints before this is implemented and tested.
 
-# [PG]
-from app.core.database import get_db
-
-# [JWT]
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from app.core.security import decode_token
-from app.features.users.model import User
-from app.features.users.repository import UserRepository
-
-# [PG]
-DbSession = Annotated[AsyncSession, Depends(get_db, scope="function")]
-
-# [JWT]
-bearer_scheme = HTTPBearer()
-
-
-async def get_current_user(
-    credentials: Annotated[HTTPAuthorizationCredentials, Depends(bearer_scheme)],
-    db: DbSession,
-):
-    claims = decode_token(credentials.credentials)
-    user_id = claims["sub"]
-    repo = UserRepository(db)
-    user = await repo.get_by_id(user_id)
-    if not user or not user.is_active:
-        from fastapi import HTTPException, status
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
-    return user
-
-
-CurrentUser = Annotated[User, Depends(get_current_user)]
-```
+---
 
 ### app/features/users/model.py [PG]
 

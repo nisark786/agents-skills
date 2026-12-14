@@ -154,39 +154,50 @@ export function SubmitButton({ label }: { label: string }) {
 
 ## Part 4 — useOptimistic for instant UI
 
-Apply the optimistic update immediately, then let the server confirm.
+Call optimistic setters inside a React Action or transition, not directly in an ordinary event handler. Prefer form Actions or useActionState for mutations with expected errors.
 
 ```tsx
-// features/todos/components/TodoList.tsx
 'use client'
-import { useOptimistic } from 'react'
-import { toggleTodo } from '../actions/toggleTodo'
+import { useOptimistic, useState, useTransition } from 'react'
 
-export function TodoList({ todos }: { todos: Todo[] }) {
-  const [optimisticTodos, addOptimistic] = useOptimistic(
-    todos,
-    (state: Todo[], id: string) =>
-      state.map(t => (t.id === id ? { ...t, done: !t.done } : t))
+type Todo = { id: string; done: boolean; name: string }
+
+export function TodoList({ todos, toggleTodo }: {
+  todos: Todo[]
+  toggleTodo: (id: string, done: boolean) => Promise<{ ok: boolean }>
+}) {
+  const [optimisticTodos, setOptimistic] = useOptimistic(
+    todos, (state, change: { id: string; done: boolean }) =>
+      state.map(t => t.id === change.id ? { ...t, done: change.done } : t),
   )
+  const [pending, startTransition] = useTransition()
+  const [error, setError] = useState<string | null>(null)
 
-  async function handleToggle(id: string) {
-    addOptimistic(id)   // instant UI update
-    await toggleTodo(id) // server confirms — reverts on error
+  function handleToggle(todo: Todo) {
+    setError(null)
+    startTransition(async () => {
+      setOptimistic({ id: todo.id, done: !todo.done })
+      try {
+        const result = await toggleTodo(todo.id, !todo.done)
+        if (!result.ok) setError('Update failed')
+      } catch {
+        setError('Update failed')
+      }
+    })
   }
 
-  return (
-    <ul>
-      {optimisticTodos.map(todo => (
-        <li key={todo.id}>
-          <button onClick={() => handleToggle(todo.id)}>
-            {todo.done ? '✓' : '○'} {todo.name}
-          </button>
-        </li>
-      ))}
-    </ul>
-  )
+  return <div>
+    {error && <p role="alert">{error}</p>}
+    <ul>{optimisticTodos.map(todo => <li key={todo.id}>
+      <button disabled={pending} onClick={() => handleToggle(todo)}>
+        {todo.done ? '✓' : '○'} {todo.name}
+      </button>
+    </li>)}</ul>
+  </div>
 }
 ```
+
+The parent must supply authoritative updated todos after successful mutation (e.g. Server Action with appropriate cache invalidation); otherwise optimistic state returns to the old base. The action must be authorized and idempotent where necessary. Test success, failure, rapid interaction and authoritative refresh. Verify React version supports async Actions.
 
 ---
 

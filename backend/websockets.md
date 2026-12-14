@@ -190,39 +190,11 @@ manager = RoomManager()
 
 ---
 
-## Part 5 — [AUTH] WebSocket authentication
+## Part 5 — Authenticated connection boundary
 
-**Key rule**: validate the token BEFORE calling `websocket.accept()`. After accept, closing requires a close frame — before accept it's cleaner.
+Use a same-origin Secure HttpOnly session cookie with an exact Origin allowlist, or a single-use short-lived connection ticket consumed atomically. Never put reusable credentials in URLs. Missing or unapproved browser Origin is rejected; non-browser clients need a separately documented authentication policy. Use the authoritative session verification contract in [dependency-injection.md](dependency-injection.md). Open a short database unit of work to check the session, tenant and room membership before accepting, and return only immutable principal identifiers. Recheck permissions for sensitive messages and on revocation or expiry; close revoked connections. Never keep an ORM session or ORM object alive across the receive loop.
 
-```python
-from app.core.security import decode_token
-from app.features.users.repository import UserRepository
-from app.shared.dependencies import get_db
-
-
-async def get_ws_user(websocket: WebSocket, db: AsyncSession) -> "User":
-    """
-    Read token from query parameter — browser WebSocket API does not support custom headers.
-    """
-    token = websocket.query_params.get("token")
-    if not token:
-        await websocket.close(code=4001, reason="Missing token")
-        raise ValueError("No token provided")
-
-    try:
-        user_id = decode_token(token)
-    except Exception:
-        await websocket.close(code=4001, reason="Invalid token")
-        raise ValueError("Invalid token")
-
-    repo = UserRepository(db)
-    user = await repo.get_by_id(user_id)
-    if not user or not user.is_active:
-        await websocket.close(code=4001, reason="User not found")
-        raise ValueError("User not found")
-
-    return user
-```
+The following is an interface-level design, not a runnable integration: implement and test the project's identity and room authorization adapters before enabling any socket endpoint.
 
 ---
 
@@ -261,93 +233,18 @@ async def heartbeat(
 
 ---
 
-## Part 7 — Complete worked example: chat room
+## Part 7 — Authorized room lifecycle
 
-```python
-# app/features/chat/router.py
-import asyncio
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends
-from sqlalchemy.ext.asyncio import AsyncSession
-from app.shared.dependencies import get_db
-from app.shared.ws_manager import manager
-from app.shared.ws_types import WsMessage, WsMessageType
+Pseudocode (application-specific adapters, not copy-ready Python):
 
-router = APIRouter()
+1. Validate exact Origin and authenticate the cookie or atomically consume the connection ticket.
+2. In a short database session, verify the principal's authoritative session and permission to join the requested room; close the session.
+3. Accept and register only the authorized principal. Use bounded outbound queues and a single writer per connection. Ensure room subscriptions are tenant-scoped.
+4. Receive bounded messages, validate their envelope and rate, and authorize each sensitive operation in a fresh unit of work. Publish durable messages only after commit, with idempotency and ordering defined by the domain.
+5. On expiry, revocation, permission change, slow consumption or disconnect, cancel and await owned tasks, remove the connection and close gracefully.
+6. For multi-instance fan-out, use shared messaging with authorization at the subscription boundary; reconcile missed events from a durable cursor where required.
 
-
-@router.websocket("/ws/{room_id}")
-async def chat_room(
-    websocket: WebSocket,
-    room_id: str,
-    db: AsyncSession = Depends(get_db),
-):
-    # [AUTH] Authenticate before accepting
-    try:
-        user = await get_ws_user(websocket, db)
-    except ValueError:
-        return  # already closed
-
-    # Accept and join room
-    await manager.connect(websocket, room_id, str(user.id))
-
-    # Notify room of new presence
-    await manager.broadcast_to_room(
-        room_id,
-        WsMessage.presence(manager.get_online_users(room_id)).model_dump(),
-    )
-
-    # Start heartbeat task — pong_event is shared; main loop sets it, heartbeat waits on it
-    pong_event = asyncio.Event()
-    heartbeat_task = asyncio.create_task(heartbeat(websocket, pong_event))
-
-    try:
-        while True:
-            raw = await websocket.receive_json()
-
-            try:
-                msg = WsMessage.model_validate(raw)
-            except Exception:
-                await manager.send_personal(
-                    websocket, WsMessage.error("Invalid message format").model_dump()
-                )
-                continue
-
-            if msg.type == WsMessageType.PONG:
-                pong_event.set()  # signal heartbeat task — receive_json() must only be called here
-                continue
-
-            if msg.type == WsMessageType.MESSAGE:
-                content = msg.payload.get("text", "").strip()
-                if not content:
-                    continue
-                await manager.broadcast_to_room(
-                    room_id,
-                    {
-                        "type": "message",
-                        "payload": {
-                            "text": content,
-                            "user_id": str(user.id),
-                            "user_name": user.full_name,
-                        },
-                    },
-                )
-
-    except WebSocketDisconnect:
-        pass
-    except RuntimeError:
-        # Socket closed unexpectedly (heartbeat timeout or network error)
-        pass
-    finally:
-        heartbeat_task.cancel()
-        user_id = manager.disconnect(websocket, room_id)
-
-        # Notify remaining users of updated presence
-        if user_id:
-            await manager.broadcast_to_room(
-                room_id,
-                WsMessage.presence(manager.get_online_users(room_id)).model_dump(),
-            )
-```
+Tests: unauthorized origin/room, invalid and replayed tickets, expired and revoked sessions, cross-tenant messages, malformed frames, bounded queues, disconnect cleanup and concurrent writers. The in-memory manager examples are transport primitives only, not authenticated endpoints.
 
 ---
 
@@ -462,9 +359,9 @@ manager = RedisRoomManager()
 - [ ] All messages use the `WsMessage` envelope — type + payload structure
 - [ ] `[ROOMS]` `disconnect()` called in `finally` — user removed from presence list
 - [ ] `[REDIS]` Redis pub/sub used when running multiple instances — in-memory manager not shared across processes
-- [ ] `[AUTH]` Token passed as query parameter — not header (browsers don't support WS headers)
+- [ ] Cookie + exact Origin or single-use connection ticket; no reusable credential in URL
 
 
-## Mandatory production safety gate (supersedes illustrative connection examples)
+## Mandatory production safety gate
 
 Do not send reusable access/refresh tokens in query strings. Use a secure same-site session cookie with explicit Origin validation, or a narrowly scoped, short-lived, single-use connection ticket with log redaction. Validate authenticated tenant membership and room authorization before subscribing and authorize every sensitive message. The connection is not a permission grant for its lifetime: revalidate on expiry/revocation and disconnect when required. Do not retain a request database session for the lifetime of a socket; use a short session per authorization check or unit of work. Bound inbound message size, rate, outbound queue length and connection counts; disconnect slow consumers, validate schemas, and implement cancellation and backpressure. Test cross-origin hijacking, unauthorized rooms, revoked sessions, oversized frames, reconnect storms and slow consumers. Replace any token decoder examples with the canonical authentication contract in [authentication.md](authentication.md).

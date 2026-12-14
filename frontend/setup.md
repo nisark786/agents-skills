@@ -3,7 +3,7 @@
 ## Purpose
 This skill sets up a production-grade React frontend project from zero to fully configured. Follow every step in order. Do not skip steps. Each step has a verification checkpoint — confirm it passes before moving to the next.
 
-## Stack (Opinionated — Do Not Deviate)
+## Stack defaults — verify project requirements
 - **Framework**: Next.js 16 (App Router)
 - **Language**: TypeScript (strict mode)
 - **Styling**: Tailwind CSS v4
@@ -13,21 +13,21 @@ This skill sets up a production-grade React frontend project from zero to fully 
 - **Forms**: React Hook Form + Zod
 - **Testing**: Vitest + React Testing Library + Playwright
 - **Linting**: ESLint + Prettier + Husky + lint-staged
-- **Package manager**: pnpm (always)
+- **Package manager**: pnpm for new projects unless existing tooling dictates otherwise
 
 ---
 
 ## Pre-Setup Checklist
 
-Before running any command, confirm these decisions with the user:
+Inspect existing project requirements first; ask only unresolved consequential questions:
 
 1. **Project name** — kebab-case (e.g. `my-app`)
 2. **Deployment target** — Vercel / Docker / static CDN?
-3. **Auth required?** — yes → add Better Auth step; no → skip
+3. **Auth required?** — yes → select one identity authority; no → skip
 4. **API type** — REST, GraphQL, or tRPC?
 5. **Is this a monorepo?** — yes → use Turborepo; no → proceed below
 
-**Environment requirement:** Node.js 20.9+ is required. Verify with `node -v` before proceeding.
+**Environment requirement:** select a maintained Node LTS compatible with the complete locked dependency matrix; verify with `node -v` and package engines/peer dependencies.
 
 If any answer is unknown, use these defaults:
 - Deployment: Vercel
@@ -287,12 +287,7 @@ pnpm add \
 Key version requirements (Dec 2026):
 - `zustand` → v5 (`import { create } from 'zustand'` — named export, no default)
 - `zod` → v4 (error messages use `{ error: "..." }` not `{ message: "..." }`)
-- `typescript` dev dep → v7 (`pnpm add -D typescript@^7.0.0`)
-
-Install TypeScript 7:
-```bash
-pnpm add -D typescript@^7.0.0
-```
+- TypeScript: use the supported compiler selected by the project lockfile and framework peer range. Do not force a major upgrade. For a new scaffold inspect `pnpm view typescript version` and framework support before pinning.
 
 **Checkpoint:** `pnpm tsc --noEmit` still passes.
 
@@ -568,7 +563,7 @@ Add to `package.json` scripts:
 
 ## Step 12 — Update package.json Scripts
 
-Update `next.config.ts` to enable React Compiler and TypeScript 7 CLI:
+Update `next.config.ts` only with supported, measured compiler options:
 
 ```ts
 import type { NextConfig } from "next"

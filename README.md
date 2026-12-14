@@ -16,3 +16,5 @@ Start with [AGENTS.md](AGENTS.md). For domain-specific material use [frontend/in
 Run `python3 scripts/validate_skills.py` and `python3 -m unittest discover -s tests -v`. The structural validator is not a compiler, security audit or behavioral evaluation. Evaluate agent performance with the scenarios in [evaluations](evaluations/scenarios.md).
 
 Examples are not guaranteed standalone applications; adapt to the actual project, verify dependencies and test before deployment.
+
+See [dependency compatibility policy](docs/compatibility-policy.md). Regression tests guard selected known documentation mistakes; they do not establish that all code examples compile or run.

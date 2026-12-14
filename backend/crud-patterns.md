@@ -102,27 +102,8 @@ class BaseRepository(Generic[ModelT]):
         )
         return result.scalar_one() > 0
 
-    async def get_or_create(self, defaults: dict[str, Any] | None = None, **kwargs: Any) -> tuple[ModelT, bool]:
-        from sqlalchemy.exc import IntegrityError
-        conditions = [getattr(self.model, k) == v for k, v in kwargs.items()]
-        result = await self._db.execute(select(self.model).where(*conditions))
-        instance = result.scalar_one_or_none()
-        if instance:
-            return instance, False
-        create_kwargs = {**(defaults or {}), **kwargs}
-        try:
-            async with self._db.begin_nested():  # savepoint, preserves caller transaction
-                instance = await self.create(**create_kwargs)
-            return instance, True
-        except IntegrityError:
-            # Only treat the expected unique constraint as a collision; unrelated
-            # integrity failures must propagate. Implement dialect-specific constraint
-            # classification before using this generic helper in production.
-            result = await self._db.execute(select(self.model).where(*conditions))
-            existing = result.scalar_one_or_none()
-            if existing is None:
-                raise
-            return existing, False
+    # Do not add a generic get_or_create that catches all IntegrityError.
+    # Implement conflict handling per concrete repository and unique constraint.
 ```
 
 **Rules:**
@@ -517,4 +498,4 @@ comments: Mapped[list["Comment"]] = relationship(
 
 ## Integrity and pagination gate
 
-Prefer PostgreSQL INSERT ... ON CONFLICT on a specific unique constraint for get-or-create. The savepoint example assumes READ COMMITTED and must classify the expected constraint before treating an IntegrityError as a duplicate; at stricter isolation retry the whole unit of work when appropriate. Use tenant/ownership predicates on every CRUD path, including counts, exports and soft deletes. Validate filter/sort allowlists; use deterministic keyset ordering including a unique tie-breaker, signed or validated cursor bounds, and maximum page sizes. Test race conditions, rollback of prior changes, cross-tenant access and duplicate ordering keys.
+Prefer PostgreSQL INSERT ... ON CONFLICT on a specific unique constraint for get-or-create. Use PostgreSQL insert(...).on_conflict_do_nothing(constraint=the_named_unique_constraint).returning(...) and re-read only on that targeted conflict at READ COMMITTED. Other constraint errors propagate; at stricter isolation retry the whole unit of work when appropriate. If using a savepoint, inspect SQLSTATE 23505 and the exact constraint name using the installed driver; fail closed if classification is unavailable. Use tenant/ownership predicates on every CRUD path, including counts, exports and soft deletes. Validate filter/sort allowlists; use deterministic keyset ordering including a unique tie-breaker, signed or validated cursor bounds, and maximum page sizes. Test race conditions, rollback of prior changes, cross-tenant access and duplicate ordering keys.
