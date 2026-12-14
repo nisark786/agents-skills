@@ -256,33 +256,17 @@ async def get_request_id(
     x_request_id: Annotated[str | None, Header(alias="X-Request-ID")] = None,
 ) -> str:
     """Returns existing X-Request-ID header or generates a new UUID."""
-    return x_request_id or str(uuid.uuid4())
+    return str(uuid.uuid4())  # use an already validated ingress ID only when explicitly trusted
 
 
 RequestId = Annotated[str, Depends(get_request_id)]
 ```
 
-### [TENANT] Tenant dependency
+### [TENANT] Authorized tenant dependency
 
-```python
-async def get_tenant_id(
-    x_tenant_id: Annotated[str | None, Header(alias="X-Tenant-ID")] = None,
-) -> str:
-    if not x_tenant_id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="X-Tenant-ID header is required",
-        )
-    return x_tenant_id
+A tenant header is a selection hint, never proof of membership. Authenticate the authoritative principal first. Parse the selected tenant as a UUID, then query active membership and permissions on the primary database. Return a typed authorized tenant context only when the membership and requested operation are allowed. Scope all subsequent queries by that context, including counts, jobs, search and storage. Never return a raw header as authorization.
 
-
-TenantId = Annotated[str, Depends(get_tenant_id)]
-
-# Add to every router that needs tenant isolation:
-@router.get("/", dependencies=[Depends(get_tenant_id)])
-async def list_items(tenant_id: TenantId, service: ServiceDep):
-    return await service.list(tenant_id=tenant_id)
-```
+Application-specific contract: resolve_tenant(principal, selected_tenant, operation, db) must reject missing/invalid selection, inactive membership, wrong tenant and denied operation; fail closed on identity-store outage. For sensitive writes verify permission in the same transaction and protect against concurrent revocation as appropriate. A global administrator exception must be explicit, narrowly scoped and audited. Test forged headers, cross-tenant resource IDs, disabled membership, concurrent revocation and anonymous requests. See [authorization](../skills/authorization/SKILL.md) and the executable reference under examples/postgres-stack.
 
 ---
 

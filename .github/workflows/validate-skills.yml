@@ -19,3 +19,36 @@ jobs:
       - run: .venv/bin/python -m pip install -r examples/fullstack/requirements.txt
       - run: .venv/bin/python -m unittest discover -s examples/fullstack/tests -v
       - run: node --test examples/fullstack/tests/client.test.mjs
+  postgres-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: demo
+          POSTGRES_PASSWORD: demo
+          POSTGRES_DB: skills_demo
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U demo -d skills_demo"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://demo:demo@127.0.0.1:5432/skills_demo
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m venv .venv
+      - run: .venv/bin/python -m pip install -r examples/postgres-stack/requirements.txt
+      - run: .venv/bin/python -m unittest discover -s examples/postgres-stack -p test_api.py -v
+      - run: .venv/bin/python examples/postgres-stack/export_openapi.py
+      - run: npm install --no-audit --no-fund
+        working-directory: examples/postgres-stack/web
+      - run: npm run generate
+        working-directory: examples/postgres-stack/web
+      - run: npm run build
+        working-directory: examples/postgres-stack/web

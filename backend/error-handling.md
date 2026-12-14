@@ -128,7 +128,7 @@ REQUEST_ID_HEADER = "X-Request-ID"
 
 class RequestIDMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next) -> Response:
-        request_id = request.headers.get(REQUEST_ID_HEADER) or str(uuid4())
+        request_id = str(uuid4())  # alternatively accept only a validated trusted-ingress ID
         request.state.request_id = request_id
         response = await call_next(request)
         response.headers[REQUEST_ID_HEADER] = request_id
@@ -202,6 +202,7 @@ import structlog
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.shared.exceptions import AppException, ErrorDetail, ErrorResponse
 
 logger = structlog.get_logger()
@@ -217,13 +218,12 @@ async def app_exception_handler(request: Request, exc: AppException) -> JSONResp
         logger.error(
             "app_exception",
             code=exc.code,
-            message=exc.message,
             path=request.url.path,
         )
     return JSONResponse(
         status_code=exc.status_code,
         content=ErrorResponse(
-            error=ErrorDetail(code=exc.code, message=exc.message, field=exc.field),
+            error=ErrorDetail(code=exc.code, message=exc.message if exc.status_code < 500 else "Unexpected error", field=exc.field if exc.status_code < 500 else None),
             request_id=_request_id(request),
         ).model_dump(),
     )
@@ -234,7 +234,7 @@ async def validation_exception_handler(
 ) -> JSONResponse:
     first_error = exc.errors()[0] if exc.errors() else {}
     field = ".".join(str(loc) for loc in first_error.get("loc", [])[1:]) or None
-    message = first_error.get("msg", "Validation error")
+    message = "Invalid input"  # never echo raw validator messages or submitted values
     return JSONResponse(
         status_code=422,
         content=ErrorResponse(
@@ -242,6 +242,24 @@ async def validation_exception_handler(
             request_id=_request_id(request),
         ).model_dump(),
     )
+
+
+async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    messages = {
+        400: ("bad_request", "Invalid request"),
+        401: ("unauthorized", "Authentication required"),
+        403: ("forbidden", "Access denied"),
+        404: ("not_found", "Resource not found"),
+        405: ("method_not_allowed", "Method not allowed"),
+        409: ("conflict", "Request conflicts with current state"),
+        429: ("rate_limited", "Too many requests"),
+    }
+    code, message = messages.get(exc.status_code, ("http_error", "Request failed"))
+    headers = dict(exc.headers or {})
+    headers["X-Request-ID"] = _request_id(request)
+    return JSONResponse(status_code=exc.status_code, headers=headers,
+        content=ErrorResponse(error=ErrorDetail(code=code, message=message),
+                              request_id=_request_id(request)).model_dump())
 
 
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -271,9 +289,11 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
 ```python
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.shared.exceptions import AppException
 from app.shared.exception_handlers import (
     app_exception_handler,
+    http_exception_handler,
     validation_exception_handler,
     unhandled_exception_handler,
 )
@@ -290,6 +310,7 @@ def create_app() -> FastAPI:
     # Exception handlers — most specific first
     app.add_exception_handler(AppException, app_exception_handler)
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
+    app.add_exception_handler(StarletteHTTPException, http_exception_handler)
     app.add_exception_handler(Exception, unhandled_exception_handler)
 
     return app
@@ -394,4 +415,4 @@ async def delete_user(self, user_id: uuid.UUID) -> None:
 
 ## Full-stack contract gate
 
-Follow [the canonical API contract](../docs/api-contract.md). Do not expose raw validation input or exception text; preserve WWW-Authenticate and Retry-After where applicable. Generate or validate request IDs at a trusted boundary. Test HTTPException and routing errors as well as domain errors; the earlier handler examples are partial and must be extended before claiming uniform responses.
+Follow [the canonical API contract](../docs/api-contract.md). Do not expose raw validation input or exception text; preserve WWW-Authenticate and Retry-After where applicable. Generate or validate request IDs at a trusted boundary. Test HTTPException and routing errors as well as domain errors; verify all handlers with actual requests before claiming uniform responses. For no-body HTTP statuses, preserve protocol semantics instead of emitting a JSON body. Ensure the outer error boundary adds the same request ID header even when middleware unwinds.

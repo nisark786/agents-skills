@@ -47,67 +47,55 @@ Define a typed error class used throughout the entire app.
 
 ```tsx
 // src/lib/api-error.ts
-import type { AxiosError } from "axios"
+import axios from "axios"
 
 interface ApiErrorResponse {
   error: { code: string; message: string; field: string | null }
   request_id: string
 }
-
 export class ApiError extends Error {
-  public readonly status: number
-  public readonly code: string | undefined
-  public readonly fieldErrors: Record<string, string[]>
-
-  constructor(message: string, status: number, code?: string, fieldErrors: Record<string, string[]> = {}) {
-    super(message)
-    this.name = "ApiError"
-    this.status = status
-    this.code = code
-    this.fieldErrors = fieldErrors
-  }
-
-  get isNotFound() {
-    return this.status === 404
-  }
-
-  get isUnauthorized() {
-    return this.status === 401
-  }
-
-  get isForbidden() {
-    return this.status === 403
-  }
-
-  get isValidationError() {
-    return this.status === 422
-  }
-
-  get isServerError() {
-    return this.status >= 500
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly code?: string,
+    public readonly fieldErrors: Record<string, string[]> = {},
+    public readonly requestId?: string,
+    public readonly retryAfter?: string,
+    public readonly authenticate?: string,
+  ) { super(message); this.name = "ApiError" }
+  get isNetworkError() { return this.status === 0 }
+  get isNotFound() { return this.status === 404 }
+  get isUnauthorized() { return this.status === 401 }
+  get isForbidden() { return this.status === 403 }
+  get isConflict() { return this.status === 409 }
+  get isValidationError() { return this.status === 422 }
+  get isRateLimited() { return this.status === 429 }
+  get isServerError() { return this.status >= 500 }
+  get userMessage() {
+    if (this.isNetworkError) return "Check your connection and try again."
+    if (this.isServerError) return "Something went wrong on our end."
+    return this.message
   }
 }
-
 export function parseApiError(error: unknown): ApiError {
+  if (axios.isCancel(error) || (error instanceof Error && error.name === "AbortError")) throw error
   if (error instanceof ApiError) return error
-
-  const axiosError = error as AxiosError<ApiErrorResponse>
-
-  if (axiosError.response) {
-    const { status, data } = axiosError.response
-    return new ApiError(
-      typeof data?.error?.message === "string" && status < 500 ? data.error.message : "An unexpected error occurred",
-      status,
-      typeof data?.error?.code === "string" ? data.error.code : undefined,
-      typeof data?.error?.field === "string" && typeof data.error.message === "string" && status === 422 ? { [data.error.field]: [data.error.message] } : {},
-    )
+  if (!axios.isAxiosError<ApiErrorResponse>(error)) return new ApiError("Request failed", 0)
+  if (!error.response) return new ApiError("No response from server.", 0)
+  const { status, data, headers } = error.response
+  const fields: Record<string, string[]> = Object.create(null)
+  if (status === 422 && typeof data?.error?.field === "string" && typeof data.error.message === "string") {
+    fields[data.error.field] = [data.error.message]
   }
-
-  if (axiosError.request) {
-    return new ApiError("No response from server. Check your connection.", 0)
-  }
-
-  return new ApiError("Failed to send request.", 0)
+  return new ApiError(
+    typeof data?.error?.message === "string" && status < 500 ? data.error.message : "An unexpected error occurred",
+    status,
+    typeof data?.error?.code === "string" ? data.error.code : undefined,
+    fields,
+    typeof data?.request_id === "string" ? data.request_id : undefined,
+    typeof headers["retry-after"] === "string" ? headers["retry-after"] : undefined,
+    typeof headers["www-authenticate"] === "string" ? headers["www-authenticate"] : undefined,
+  )
 }
 ```
 
@@ -959,3 +947,5 @@ Before marking any API integration complete, verify:
 ## Shared contract
 
 Use the canonical [full-stack API contract](../docs/api-contract.md). Reuse one parser in both skills; do not generate competing error classes. Runtime-check untrusted payloads, preserve cancellation and status/headers, and treat unknown gateway responses as generic failures. Generate client types from the actual backend OpenAPI artifact, not handwritten lookalikes.
+
+Cancellation is control flow: callers must not toast, retry or translate cancelled requests into network failures. Use Retry-After only with bounded retry policy; never log authentication challenge or arbitrary headers.

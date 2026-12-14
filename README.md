@@ -32,3 +32,5 @@ See [dependency compatibility policy](docs/compatibility-policy.md). Regression 
 - [code-review](skills/code-review/SKILL.md)
 
 See [API contract](docs/api-contract.md), [portable packaging](docs/packaging.md), and [runnable reference](examples/fullstack/README.md).
+
+See also the [PostgreSQL and Next.js integration fixture](examples/postgres-stack/README.md).
