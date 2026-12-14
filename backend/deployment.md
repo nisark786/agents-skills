@@ -38,7 +38,7 @@ FROM python:3.13-slim AS builder
 WORKDIR /app
 
 # Install uv
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.5 /uv /usr/local/bin/uv
 
 # Install deps first (layer cache — only re-runs if pyproject.toml changes)
 COPY pyproject.toml uv.lock ./
@@ -49,7 +49,7 @@ FROM python:3.13-slim AS runner
 WORKDIR /app
 
 # Non-root user — never run as root in production
-RUN addgroup --system app && adduser --system --group app
+RUN addgroup --system app && adduser --system --ingroup app app
 
 # Copy only the virtualenv from builder
 COPY --from=builder /app/.venv /app/.venv
@@ -218,6 +218,9 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: write
 
     outputs:
       image_tag: ${{ steps.meta.outputs.version }}

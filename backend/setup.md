@@ -631,7 +631,7 @@ from app.features.users.router import router as users_router
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
-    configure_logging()
+    configure_logging(settings.debug)
 
     # [MONGO]
     # from app.features.users.model import User
@@ -658,8 +658,6 @@ def create_app() -> FastAPI:
         title=settings.app_name,
         debug=settings.debug,
         lifespan=lifespan,
-        # [VER] uncomment for versioned platform API:
-        # root_path="/api/v1",
     )
 
     app.add_middleware(
@@ -675,7 +673,8 @@ def create_app() -> FastAPI:
     )
 
     # Register routers
-    # [VER] prefix="/api/v1"
+    # [VER] versioned platform API — prefix every router:
+    # app.include_router(users_router, prefix="/api/v1/users", tags=["users"])
     app.include_router(users_router, prefix="/users", tags=["users"])
 
     @app.get("/health")
@@ -695,9 +694,9 @@ import logging
 import sys
 
 
-def configure_logging() -> None:
+def configure_logging(debug: bool = False) -> None:
     logging.basicConfig(
-        level=logging.DEBUG if __import__("app.core.config", fromlist=["settings"]).settings.debug else logging.INFO,
+        level=logging.DEBUG if debug else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
         stream=sys.stdout,
     )
@@ -745,6 +744,7 @@ from app.core.database import get_db
 # [JWT]
 from fastapi.security import OAuth2PasswordBearer
 from app.core.security import decode_token
+from app.features.users.model import User
 from app.features.users.repository import UserRepository
 
 # [PG]
@@ -990,7 +990,7 @@ from app.features.users.router import router  # noqa: F401
 ```dockerfile
 FROM python:3.13-slim AS builder
 WORKDIR /app
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.5 /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev
 

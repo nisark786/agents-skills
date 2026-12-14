@@ -91,14 +91,22 @@ WEBP_RIFF = bytes([0x52, 0x49, 0x46, 0x46])
 WEBP_MARKER = bytes([0x57, 0x45, 0x42, 0x50])
 
 
-async def validate_magic_bytes(file: UploadFile, allowed_types: list[str]) -> bytes:
+async def validate_magic_bytes(
+    file: UploadFile, allowed_types: list[str], max_size: int = 10 * 1024 * 1024
+) -> tuple[bytes, str]:
     """
-    Read the file content, validate magic bytes, reset position.
-    Returns the full file content.
-    Raises 422 if the file type is not allowed.
+    Read up to max_size bytes, validate magic bytes, reset position.
+    Returns (content, detected_mime_type). Never trust file.content_type from client.
+    Raises 413 if file exceeds max_size, 422 if type is not allowed.
     """
-    content = await file.read()
+    content = await file.read(max_size + 1)
     await file.seek(0)
+
+    if len(content) > max_size:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"File exceeds {max_size // (1024 * 1024)} MB limit",
+        )
 
     header = content[:12]
     detected = _detect_type(header)
@@ -108,7 +116,7 @@ async def validate_magic_bytes(file: UploadFile, allowed_types: list[str]) -> by
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"File type not allowed. Allowed: {allowed_types}",
         )
-    return content
+    return content, detected
 
 
 def _detect_type(header: bytes) -> str | None:
@@ -158,24 +166,17 @@ async def upload_image(
     service: Annotated[FileService, Depends(get_file_service)],
     file: UploadFile = File(...),
 ):
-    # 1. Read and validate magic bytes
-    content = await validate_magic_bytes(file, ALLOWED_IMAGE_TYPES)
+    # 1. Read and validate magic bytes — size-capped, type detected from bytes not client header
+    content, detected_type = await validate_magic_bytes(file, ALLOWED_IMAGE_TYPES, max_size=MAX_SIZE_BYTES)
 
-    # 2. Enforce size limit
-    if len(content) > MAX_SIZE_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"File exceeds {MAX_SIZE_BYTES // (1024 * 1024)} MB limit",
-        )
-
-    # 3. Sanitise filename
+    # 2. Sanitise filename
     safe_name = sanitise_filename(file.filename or "upload")
 
-    # 4. Generate storage key — never use original filename as key
+    # 3. Generate storage key — never use original filename as key
     key = f"{current_user.id}/{uuid.uuid4()}/{safe_name}"
 
-    # 5. Upload
-    url = await service.upload(content=content, key=key, content_type=file.content_type)
+    # 4. Upload with detected MIME type — never trust file.content_type from client
+    url = await service.upload(content=content, key=key, content_type=detected_type)
 
     return {"url": url, "key": key}
 ```

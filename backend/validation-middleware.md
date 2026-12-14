@@ -109,10 +109,22 @@ _RATE_LIMIT_WINDOW = 60      # seconds
 _RATE_LIMIT_MAX = 100        # requests per window per IP
 _AUTH_RATE_LIMIT_MAX = 5     # stricter for auth endpoints
 
+# Trusted reverse proxy IPs — only trust X-Forwarded-For from these
+_TRUSTED_PROXIES: set[str] = {"127.0.0.1", "::1"}
+
+
+def _get_client_ip(request: Request) -> str:
+    """Return real client IP, respecting X-Forwarded-For only from trusted proxies."""
+    if request.client and request.client.host in _TRUSTED_PROXIES:
+        forwarded_for = request.headers.get("X-Forwarded-For")
+        if forwarded_for:
+            return forwarded_for.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next) -> Response:
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = _get_client_ip(request)
         is_auth_endpoint = request.url.path.startswith("/auth")
 
         limit = _AUTH_RATE_LIMIT_MAX if is_auth_endpoint else _RATE_LIMIT_MAX
@@ -162,7 +174,7 @@ import redis.asyncio as aioredis
 
 def rate_limit(max_requests: int, window_seconds: int = 60):
     async def _check(request: Request, redis: aioredis.Redis = Depends(get_redis)):
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = _get_client_ip(request)
         key = f"route_rl:{request.url.path}:{client_ip}"
         count = await redis.incr(key)
         if count == 1:
@@ -273,6 +285,8 @@ class StrictBaseModel(BaseModel):
 
 Inherit `StrictBaseModel` instead of `BaseModel` for all request schemas.
 
+Place `StrictBaseModel` in `app/shared/schemas.py` and import it in every request schema file. Never define it inline per feature — it must be a single shared definition.
+
 **HTML in string fields:**
 - Do NOT strip HTML at input — you lose original content
 - Do NOT escape at storage — store raw
@@ -304,6 +318,9 @@ class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
         self.max_body_size = max_body_size
 
     async def dispatch(self, request: Request, call_next) -> Response:
+        # Content-Length is advisory — a client can omit or lie. This guard stops honest
+        # clients and bots that set the header; it does NOT stop a client that streams
+        # without the header. For a hard cap, pair with streaming read or use a WAF/proxy.
         if request.headers.get("content-length"):
             content_length = int(request.headers["content-length"])
             if content_length > self.max_body_size:

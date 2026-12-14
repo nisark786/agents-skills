@@ -201,7 +201,7 @@ require_role("admin") (checks user.role)
 ```
 
 ```python
-# app/shared/dependencies.py
+# app/shared/dependencies.py (continued — DbSession defined earlier in this file)
 import uuid
 from typing import Annotated
 from fastapi import Depends, HTTPException, Security, status
@@ -210,7 +210,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import decode_token
 from app.features.users.model import User, UserRole
 from app.features.users.repository import UserRepository
-from app.shared.dependencies import DbSession
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/token", auto_error=False)
 
@@ -310,7 +309,6 @@ Inject repositories into services, services into routers via `Depends`. Never in
 # app/features/users/router.py
 from typing import Annotated
 from fastapi import Depends
-from sqlalchemy.ext.asyncio import AsyncSession
 from app.shared.dependencies import DbSession
 from app.features.users.repository import UserRepository
 from app.features.users.service import UserService

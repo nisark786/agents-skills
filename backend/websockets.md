@@ -236,21 +236,25 @@ from fastapi import WebSocket
 from app.shared.ws_types import WsMessage
 
 
-async def heartbeat(websocket: WebSocket, interval: int = 30, timeout: int = 10) -> None:
+async def heartbeat(
+    websocket: WebSocket,
+    pong_event: asyncio.Event,
+    interval: int = 30,
+    timeout: int = 10,
+) -> None:
     """
     Send ping every `interval` seconds. If no pong within `timeout` seconds, raise.
     Run as a concurrent task alongside the main receive loop.
+    The main loop must call pong_event.set() when it receives a PONG — never call
+    receive_json() here, as only one coroutine may read from a websocket at a time.
     """
     while True:
         await asyncio.sleep(interval)
+        pong_event.clear()
         await websocket.send_json(WsMessage.ping().model_dump())
-
-        # Wait for pong
         try:
             async with asyncio.timeout(timeout):
-                data = await websocket.receive_json()
-                if data.get("type") != "pong":
-                    continue  # legitimate message, heartbeat still active
+                await pong_event.wait()
         except TimeoutError:
             raise RuntimeError("Heartbeat timeout — closing connection")
 ```
@@ -292,8 +296,9 @@ async def chat_room(
         WsMessage.presence(manager.get_online_users(room_id)).model_dump(),
     )
 
-    # Start heartbeat task
-    heartbeat_task = asyncio.create_task(heartbeat(websocket))
+    # Start heartbeat task — pong_event is shared; main loop sets it, heartbeat waits on it
+    pong_event = asyncio.Event()
+    heartbeat_task = asyncio.create_task(heartbeat(websocket, pong_event))
 
     try:
         while True:
@@ -308,7 +313,7 @@ async def chat_room(
                 continue
 
             if msg.type == WsMessageType.PONG:
-                # Heartbeat response — do nothing, heartbeat() handles it
+                pong_event.set()  # signal heartbeat task — receive_json() must only be called here
                 continue
 
             if msg.type == WsMessageType.MESSAGE:
@@ -366,6 +371,7 @@ class RedisRoomManager:
     def __init__(self) -> None:
         self._local: dict[str, list[tuple[WebSocket, str]]] = {}
         self._redis: aioredis.Redis | None = None
+        self._listeners: dict[str, asyncio.Task] = {}  # one listener task per room, not per connection
 
     async def _get_redis(self) -> aioredis.Redis:
         if self._redis is None:
@@ -377,15 +383,17 @@ class RedisRoomManager:
 
     async def connect(self, websocket: WebSocket, room_id: str, user_id: str) -> None:
         await websocket.accept()
+        is_first_connection = room_id not in self._local
         self._local.setdefault(room_id, []).append((websocket, user_id))
 
-        # Subscribe to this room's Redis channel
-        redis = await self._get_redis()
-        pubsub = redis.pubsub()
-        await pubsub.subscribe(self._channel(room_id))
-
-        # Fan-in: forward Redis messages to local WebSocket connections
-        asyncio.create_task(self._redis_listener(pubsub, room_id))
+        if is_first_connection:
+            # Start exactly one Redis listener per room — not one per connection
+            redis = await self._get_redis()
+            pubsub = redis.pubsub()
+            await pubsub.subscribe(self._channel(room_id))
+            self._listeners[room_id] = asyncio.create_task(
+                self._redis_listener(pubsub, room_id)
+            )
 
     async def _redis_listener(self, pubsub, room_id: str) -> None:
         async for raw in pubsub.listen():
@@ -419,6 +427,9 @@ class RedisRoomManager:
                 connections.pop(i)
                 if not connections:
                     del self._local[room_id]
+                    task = self._listeners.pop(room_id, None)
+                    if task:
+                        task.cancel()
                 return uid
         return None
 

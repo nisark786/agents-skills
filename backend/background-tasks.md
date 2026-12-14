@@ -423,7 +423,7 @@ async def process_image(ctx, path):
 # RIGHT — run in executor
 import asyncio
 async def process_image(ctx, path):
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     result = await loop.run_in_executor(None, image_lib.compress, path)
 ```
 

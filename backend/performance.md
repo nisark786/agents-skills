@@ -219,7 +219,7 @@ async def slow():
 import asyncio
 @app.get("/fast")
 async def fast():
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     data = await loop.run_in_executor(None, read_big_file, "big.csv")
     return data
 
@@ -236,15 +236,29 @@ user = await user_repo.get(user_id)
 posts = await post_repo.list_by_user(user_id)
 stats = await stats_repo.get(user_id)
 
-# RIGHT — parallel: 3 queries, 1× latency:
+# WRONG — parallel but sharing one AsyncSession (not safe for concurrent use):
 user, posts, stats = await asyncio.gather(
-    user_repo.get(user_id),
+    user_repo.get(user_id),          # all three repos share the same `db` session
     post_repo.list_by_user(user_id),
     stats_repo.get(user_id),
 )
+
+# RIGHT — parallel with one independent session per coroutine:
+from app.core.database import AsyncSessionFactory
+
+async with (
+    AsyncSessionFactory() as db1,
+    AsyncSessionFactory() as db2,
+    AsyncSessionFactory() as db3,
+):
+    user, posts, stats = await asyncio.gather(
+        UserRepository(db1).get(user_id),
+        PostRepository(db2).list_by_user(user_id),
+        StatsRepository(db3).get(user_id),
+    )
 ```
 
-**Rule:** `asyncio.gather()` on 2–10 independent DB queries. For 100s, use a bulk query instead.
+**Rule:** `asyncio.gather()` on 2–10 independent DB queries — each coroutine must use its own `AsyncSession`. A single session is not safe for concurrent use.
 
 ### Never `time.sleep()` in async code
 
@@ -274,7 +288,7 @@ async def export_csv(db: DbSession):
     rows = await db.execute(select(Order))
     data = rows.scalars().all()
 
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     csv_bytes = await loop.run_in_executor(_executor, generate_csv, data)
 
     return Response(content=csv_bytes, media_type="text/csv")

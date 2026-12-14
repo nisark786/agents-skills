@@ -41,6 +41,7 @@ class User(BaseModel):
 ### Column patterns
 
 ```python
+from decimal import Decimal
 from sqlalchemy import String, Text, Integer, Boolean, Numeric, ForeignKey
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -491,11 +492,12 @@ async def get_post(post_id: uuid.UUID, service: ServiceDep):
     return await service.get_post(post_id)
 
 
-# WRONG — mutable default in Pydantic
+# STYLE PREFERENCE — Pydantic v2 deep-copies list defaults, so `= []` is safe
+# but Field(default_factory=list) is more explicit and mirrors dataclass convention
 class PostCreate(BaseModel):
-    tag_ids: list[uuid.UUID] = []  # shared between instances — Pydantic catches this but be explicit
+    tag_ids: list[uuid.UUID] = []
 
-# RIGHT
+# PREFERRED — explicit, no ambiguity
 from pydantic import Field
 class PostCreate(BaseModel):
     tag_ids: list[uuid.UUID] = Field(default_factory=list)

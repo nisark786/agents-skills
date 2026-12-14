@@ -23,18 +23,14 @@ uv add structlog
 Create `app/shared/exceptions.py`:
 
 ```python
-from dataclasses import dataclass
 
-
-@dataclass
 class AppException(Exception):
-    code: str
-    message: str
-    status_code: int = 500
-    field: str | None = None
-
-    def __str__(self) -> str:
-        return self.message
+    def __init__(self, code: str, message: str, status_code: int = 500, field: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+        self.field = field
 
 
 class NotFoundError(AppException):
@@ -165,7 +161,7 @@ def configure_logging(debug: bool = False) -> None:
         ]
     else:
         processors = shared_processors + [
-            structlog.processors.dict_tracebacks,
+            structlog.processors.ExceptionRenderer(),
             structlog.processors.JSONRenderer(),
         ]
 

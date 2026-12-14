@@ -273,8 +273,8 @@ async def lifespan(app: FastAPI):
 ```python
 # app/features/users/model.py [MONGO]
 from beanie import Document, Indexed
-from pydantic import EmailStr
-from datetime import datetime
+from pydantic import EmailStr, Field
+from datetime import datetime, UTC
 
 
 class User(Document):
@@ -282,7 +282,7 @@ class User(Document):
     hashed_password: str
     full_name: str
     is_active: bool = True
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     class Settings:
         name = "users"   # MongoDB collection name
@@ -432,6 +432,8 @@ async def health(
     db: Annotated[AsyncSession, Depends(get_db)],           # [PG]
     redis: Annotated[aioredis.Redis, Depends(get_redis)],   # [REDIS]
 ) -> dict:
+    import logging
+    logger = logging.getLogger(__name__)
     checks: dict[str, str] = {"status": "ok"}
 
     # [PG]
@@ -439,7 +441,8 @@ async def health(
         await db.execute(text("SELECT 1"))
         checks["database"] = "ok"
     except Exception as e:
-        checks["database"] = f"error: {e}"
+        logger.error("Database health check failed", exc_info=e)
+        checks["database"] = "error"
         checks["status"] = "degraded"
 
     # [REDIS]
@@ -447,7 +450,8 @@ async def health(
         await redis.ping()
         checks["redis"] = "ok"
     except Exception as e:
-        checks["redis"] = f"error: {e}"
+        logger.error("Redis health check failed", exc_info=e)
+        checks["redis"] = "error"
         checks["status"] = "degraded"
 
     return checks

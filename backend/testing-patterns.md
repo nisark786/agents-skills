@@ -58,6 +58,7 @@ Ensure `pyproject.toml` has:
 ```toml
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
 testpaths = ["tests"]
 ```
 
@@ -125,7 +126,7 @@ async def engine():
 async def db_session(engine) -> AsyncGenerator[AsyncSession, None]:
     async with engine.connect() as conn:
         await conn.begin_nested()
-        session_factory = async_sessionmaker(bind=conn, expire_on_commit=False)
+        session_factory = async_sessionmaker(conn, expire_on_commit=False)
         session = session_factory()
         try:
             yield session
@@ -238,11 +239,11 @@ Test business logic in isolation. No HTTP, no test client — call the service d
 ```python
 # tests/features/users/test_service.py
 import pytest
-from fastapi import HTTPException
 
 from app.features.users.repository import UserRepository
 from app.features.users.schema import UserCreate
 from app.features.users.service import UserService
+from app.shared.exceptions import ConflictError, NotFoundError
 from tests.factories import UserFactory
 
 
@@ -264,21 +265,17 @@ async def test_create_user_raises_on_duplicate_email(db_session):
 
     await service.create_user(data)
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ConflictError):
         await service.create_user(data)
-
-    assert exc_info.value.status_code == 409
 
 
 async def test_get_user_raises_404_for_missing(db_session):
     repo = UserRepository(db_session)
     service = UserService(repo)
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(NotFoundError):
         import uuid
         await service.get_user(uuid.uuid4())
-
-    assert exc_info.value.status_code == 404
 ```
 
 ---
