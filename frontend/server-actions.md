@@ -1,0 +1,340 @@
+# Server Actions
+
+Next.js 16 · React 19.3 · TypeScript strict · Zod v4
+
+---
+
+## The ActionResult pattern (mandatory)
+
+Every Server Action returns `ActionResult<T>` — never throws to the client.
+
+```ts
+// src/lib/action-result.ts
+export type ActionResult<T = void> =
+  | { ok: true; data: T }
+  | { ok: false; message: string; fieldErrors?: Record<string, string[]> }
+
+export function ok<T>(data: T): ActionResult<T> {
+  return { ok: true, data }
+}
+
+export function fail(
+  message: string,
+  fieldErrors?: Record<string, string[]>
+): ActionResult<never> {
+  return { ok: false, message, fieldErrors }
+}
+```
+
+Rule: Every `'use server'` function returns `ActionResult<T>`. No exceptions.
+
+---
+
+## Part 1 — Basic mutation action
+
+The canonical structure — auth first, validate second, mutate third, invalidate fourth.
+
+```ts
+// features/products/actions/createProduct.ts
+'use server'
+import { revalidateTag } from 'next/cache'
+import { z } from 'zod'
+import { ok, fail, type ActionResult } from '@/lib/action-result'
+import { requireServerSession } from '@/lib/auth'
+
+const schema = z.object({
+  name: z.string().min(1, { error: 'Name is required' }),
+  price: z.coerce.number().positive({ error: 'Price must be positive' }),
+})
+
+export async function createProduct(
+  _prev: ActionResult,
+  formData: FormData
+): Promise<ActionResult<{ id: string }>> {
+  // 1. Auth — always first, before anything else
+  const session = await requireServerSession()
+
+  // 2. Validate
+  const parsed = schema.safeParse(Object.fromEntries(formData))
+  if (!parsed.success) {
+    return fail('Invalid input', parsed.error.flatten().fieldErrors)
+  }
+
+  // 3. Mutate
+  try {
+    const product = await db.product.create({
+      data: { ...parsed.data, createdBy: session.user.id },
+    })
+    // 4. Invalidate cache
+    revalidateTag('products', 'max')
+    return ok({ id: product.id })
+  } catch {
+    return fail('Failed to create product. Please try again.')
+  }
+}
+```
+
+---
+
+## Part 2 — useActionState (React 19)
+
+`useActionState` replaces `useFormState`. Use it for all form-bound actions.
+
+```tsx
+// features/products/components/CreateProductForm.tsx
+'use client'
+import { useActionState } from 'react'
+import { createProduct } from '../actions/createProduct'
+import type { ActionResult } from '@/lib/action-result'
+
+const initialState: ActionResult = { ok: false, message: '' }
+
+export function CreateProductForm() {
+  const [state, action, isPending] = useActionState(createProduct, initialState)
+
+  return (
+    <form action={action}>
+      <div>
+        <label htmlFor="name">Name</label>
+        <input id="name" name="name" />
+        {state.fieldErrors?.name && (
+          <p role="alert" className="text-destructive text-sm">
+            {state.fieldErrors.name[0]}
+          </p>
+        )}
+      </div>
+
+      <div>
+        <label htmlFor="price">Price</label>
+        <input id="price" name="price" type="number" step="0.01" />
+        {state.fieldErrors?.price && (
+          <p role="alert" className="text-destructive text-sm">
+            {state.fieldErrors.price[0]}
+          </p>
+        )}
+      </div>
+
+      {!state.ok && state.message && (
+        <p role="alert" className="text-destructive text-sm">{state.message}</p>
+      )}
+
+      <SubmitButton label="Create product" />
+    </form>
+  )
+}
+```
+
+---
+
+## Part 3 — useFormStatus for submit button state
+
+`useFormStatus` must be in a **child** component of the form — it cannot be in the same component that renders the `<form>`.
+
+```tsx
+// components/ui/SubmitButton.tsx
+'use client'
+import { useFormStatus } from 'react-dom'
+
+export function SubmitButton({ label }: { label: string }) {
+  const { pending } = useFormStatus()
+  return (
+    <button
+      type="submit"
+      disabled={pending}
+      aria-disabled={pending}
+      className="..."
+    >
+      {pending ? 'Saving...' : label}
+    </button>
+  )
+}
+```
+
+---
+
+## Part 4 — useOptimistic for instant UI
+
+Apply the optimistic update immediately, then let the server confirm.
+
+```tsx
+// features/todos/components/TodoList.tsx
+'use client'
+import { useOptimistic } from 'react'
+import { toggleTodo } from '../actions/toggleTodo'
+
+export function TodoList({ todos }: { todos: Todo[] }) {
+  const [optimisticTodos, addOptimistic] = useOptimistic(
+    todos,
+    (state: Todo[], id: string) =>
+      state.map(t => (t.id === id ? { ...t, done: !t.done } : t))
+  )
+
+  async function handleToggle(id: string) {
+    addOptimistic(id)   // instant UI update
+    await toggleTodo(id) // server confirms — reverts on error
+  }
+
+  return (
+    <ul>
+      {optimisticTodos.map(todo => (
+        <li key={todo.id}>
+          <button onClick={() => handleToggle(todo.id)}>
+            {todo.done ? '✓' : '○'} {todo.name}
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
+}
+```
+
+---
+
+## Part 5 — File uploads via Server Action
+
+```ts
+// features/users/actions/uploadAvatar.ts
+'use server'
+import { revalidateTag } from 'next/cache'
+import { ok, fail, type ActionResult } from '@/lib/action-result'
+import { requireServerSession } from '@/lib/auth'
+
+const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
+const MAX_SIZE = 5 * 1024 * 1024 // 5MB
+
+export async function uploadAvatar(
+  _prev: ActionResult,
+  formData: FormData
+): Promise<ActionResult<{ url: string }>> {
+  const session = await requireServerSession()
+  const file = formData.get('avatar')
+
+  if (!(file instanceof File)) return fail('No file provided')
+  if (file.size > MAX_SIZE) return fail('File must be under 5MB')
+  if (!ALLOWED_TYPES.includes(file.type)) return fail('Must be JPEG, PNG or WebP')
+
+  try {
+    const buffer = Buffer.from(await file.arrayBuffer())
+    const url = await storage.upload(
+      `avatars/${session.user.id}`,
+      buffer,
+      file.type
+    )
+    await db.user.update({
+      where: { id: session.user.id },
+      data: { avatarUrl: url },
+    })
+    revalidateTag(`user-${session.user.id}`, 'max')
+    return ok({ url })
+  } catch {
+    return fail('Upload failed. Please try again.')
+  }
+}
+```
+
+Form:
+
+```tsx
+<form action={uploadAvatar}>
+  <input type="file" name="avatar" accept="image/jpeg,image/png,image/webp" />
+  <SubmitButton label="Upload avatar" />
+</form>
+```
+
+---
+
+## Part 6 — Progressive enhancement
+
+Server Actions work without JavaScript. For forms that must work without JS, use the action directly:
+
+```tsx
+// Works without JS — submits as standard form POST
+<form action={createProduct}>
+  <input name="name" required />
+  <button type="submit">Create</button>
+</form>
+```
+
+For JS-enhanced forms, wrap with `useActionState` (Part 2). The form still submits without JS via the native action attribute — `useActionState` enhances it, does not replace it.
+
+---
+
+## Part 7 — redirect() placement
+
+`redirect()` throws internally. It **must** be outside `try/catch`.
+
+```ts
+'use server'
+import { redirect } from 'next/navigation'
+import { revalidateTag } from 'next/cache'
+
+export async function deleteAccount(): Promise<ActionResult> {
+  const session = await requireServerSession()
+  try {
+    await db.user.delete({ where: { id: session.user.id } })
+    revalidateTag(`user-${session.user.id}`, 'max')
+  } catch {
+    return fail('Failed to delete account. Please try again.')
+  }
+  redirect('/goodbye') // outside try/catch — redirect() throws internally
+}
+```
+
+**Wrong:**
+```ts
+try {
+  await doWork()
+  redirect('/success') // ❌ caught by catch — never redirects
+} catch (e) {
+  return fail('Error')
+}
+```
+
+---
+
+## Part 8 — Security rules
+
+1. **Auth check is ALWAYS first** — before validation, before anything
+2. **Validate all input with Zod** — never trust FormData directly
+3. **Return `fail()` for auth and not-found errors uniformly** — do not reveal whether a resource exists: use the same message for "not found" and "not authorized"
+4. **Never expose internal errors** — catch all db/service errors, return a generic `fail()` message
+5. **CSRF protection** — built into Next.js 16 Server Actions for same-origin form submissions. For cross-origin use, add `allowedOrigins` in `next.config.ts`
+
+```ts
+// next.config.ts
+const nextConfig: NextConfig = {
+  // Top-level since Next.js 14.1 — not under experimental
+  serverActions: {
+    allowedOrigins: ['my-proxy.example.com'],
+  },
+}
+```
+
+---
+
+## Anti-patterns
+
+| Wrong | Right |
+|-------|-------|
+| `throw new Error(...)` in a Server Action | `return fail('...')` |
+| Auth check after validation | Auth check before everything |
+| `redirect()` inside `try/catch` | `redirect()` outside `try/catch` |
+| Mutating without invalidating | Always `revalidateTag` after every mutation |
+| `useFormState` | `useActionState` (renamed in React 19) |
+| Returning raw data without `ok`/`fail` | Always wrap in `ActionResult<T>` |
+| Leaking "not found" vs "forbidden" distinction | Same error message for both |
+| Trusting `formData.get('role')` from client | Derive role from session, never from input |
+
+---
+
+## Checklist
+
+- [ ] Every action returns `ActionResult<T>`
+- [ ] Auth check is the first line of every action
+- [ ] All input validated with Zod `safeParse`
+- [ ] `revalidateTag('tag', 'max')` called after every mutation
+- [ ] `redirect()` is outside `try/catch`
+- [ ] File uploads validate MIME type and size before processing
+- [ ] No internal error messages (`e.message`) exposed to client
+- [ ] `useActionState` used (not `useFormState`)
+- [ ] `SubmitButton` is a separate child component (for `useFormStatus` to work)
