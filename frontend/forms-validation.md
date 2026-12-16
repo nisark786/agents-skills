@@ -1,7 +1,7 @@
 # Forms & Validation Skill
 
 ## Purpose
-This skill defines how every form in this application is built, validated, and submitted. The stack is React Hook Form + Zod — always, without exception. Never use `useState` for form fields, never build custom validation logic, never use a different form library.
+Use React Hook Form and Zod for complex forms when compatible with the project. Prefer native controls for simple actions. The backend independently enforces business and identity policy.
 
 ---
 
@@ -39,9 +39,7 @@ export const createUserSchema = z.object({
     .min(2, "Name must be at least 2 characters")
     .max(50, "Name must be under 50 characters")
     .trim(),
-  email: z
-    .string()
-    .email("Enter a valid email address")
+  email: z.email("Enter a valid email address")
     .toLowerCase(),
   role: z.enum(["admin", "editor", "viewer"], {
     error: "Select a role",
@@ -63,11 +61,8 @@ export type CreateUserFormValues = z.infer<typeof createUserSchema>
 export const changePasswordSchema = z
   .object({
     currentPassword: z.string().min(1, "Current password is required"),
-    newPassword: z
-      .string()
-      .min(8, "Password must be at least 8 characters")
-      .regex(/[A-Z]/, "Must contain at least one uppercase letter")
-      .regex(/[0-9]/, "Must contain at least one number"),
+    // Mirror the configured identity policy. The server enforces it.
+    newPassword: z.string().min(1, "New password is required"),
     confirmPassword: z.string().min(1, "Confirm your password"),
   })
   .refine((data) => data.newPassword === data.confirmPassword, {
@@ -97,14 +92,14 @@ export const shippingSchema = z
     if (data.shippingType !== "pickup") {
       if (!data.addressLine1) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           message: "Address is required for delivery",
           path: ["addressLine1"],
         })
       }
       if (!data.city) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           message: "City is required for delivery",
           path: ["city"],
         })
@@ -112,7 +107,7 @@ export const shippingSchema = z
     }
     if (data.shippingType === "pickup" && !data.pickupLocation) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "Select a pickup location",
         path: ["pickupLocation"],
       })
@@ -134,7 +129,7 @@ const addressSchema = z.object({
 
 const contactSchema = z.object({
   name: z.string().min(2),
-  email: z.string().email(),
+  email: z.email(),
   phone: z.string().regex(/^\+?[\d\s\-().]{7,}$/, "Invalid phone number").optional(),
 })
 
@@ -153,10 +148,10 @@ export type CheckoutFormValues = z.infer<typeof checkoutSchema>
 
 ```ts
 // Top-level shorthand functions (preferred in Zod v4)
-z.email()     // instead of z.string().email()
-z.url()       // instead of z.string().url()
-z.uuid()      // instead of z.string().uuid()
-// Method chaining still works: z.string().min(3).email()
+z.email()
+z.url()
+z.uuid()
+// For additional constraints use z.email().min(3)
 
 // z.stringbool() — parses "true"/"false"/"1"/"0" to boolean (great for env vars and query params)
 const schema = z.object({
@@ -169,9 +164,9 @@ if (!result.success) {
   console.error(z.prettifyError(result.error))
 }
 
-// Zod Mini — 85% smaller bundle via tree-shakable API
+// Zod Mini — measure actual bundle savings before adopting
 // import { z } from 'zod/mini'
-// API is identical — only use when bundle size is a critical concern
+// The functional API differs. Check imports and schema compatibility.
 ```
 
 ---
@@ -580,7 +575,7 @@ const inviteTeamSchema = z.object({
   invites: z
     .array(
       z.object({
-        email: z.string().email("Invalid email"),
+        email: z.email("Invalid email"),
         role: z.enum(["editor", "viewer"]),
       }),
     )
@@ -695,7 +690,7 @@ import { z } from "zod"
 // Each step has its own schema
 const step1Schema = z.object({
   name: z.string().min(2, "Name is required"),
-  email: z.string().email("Invalid email"),
+  email: z.email("Invalid email"),
 })
 
 const step2Schema = z.object({
@@ -820,7 +815,7 @@ const registerSchema = z.object({
     .min(3, "At least 3 characters")
     .max(20, "At most 20 characters")
     .regex(/^[a-zA-Z0-9_]+$/, "Letters, numbers, and underscores only"),
-  email: z.string().email("Invalid email"),
+  email: z.email("Invalid email"),
 })
 
 // Async validation runs in the form's validate function, not in Zod
@@ -1130,17 +1125,11 @@ useEffect(() => {
 
 ## Anti-Patterns
 
-### Never use useState for form fields
-```tsx
-// WRONG — re-renders on every keystroke, no validation integration
-const [email, setEmail] = useState("")
-const [password, setPassword] = useState("")
+### Avoid duplicate field ownership
 
-// RIGHT — React Hook Form, uncontrolled
-const form = useForm({ resolver: zodResolver(schema) })
-```
+A controlled field may use local state. When registering a field with a form library, use its controller or registration API instead of keeping a second copy in component state.
 
-### Never define the schema inside the component
+### Hoist static schemas. Build dynamic schemas from their actual dependencies
 ```tsx
 // WRONG — new schema object created on every render
 function MyForm() {

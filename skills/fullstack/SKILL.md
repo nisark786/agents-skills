@@ -20,6 +20,9 @@ Existing contract → preserve or version it; new contract → define backend sc
 3. Implement a vertical slice from persistence through service/API to typed UI; verify real requests.
 4. Review deployment compatibility and rollback using production-readiness for release work.
 
+## Application check
+When FastAPI owns a domain, Next.js uses the typed service contract. Never bypass it with a second database writer. Map each changed boundary to the relevant specialist and prove an authorized write, denial, failed commit and fresh read when applicable.
+
 ## Mandatory rules
 Maintain one contract and authorization model; verify both sides together.
 
@@ -29,8 +32,7 @@ Do not generate independent incompatible stacks, duplicate identity systems or d
 ## Conditional references
 Open only the matching reference(s); do not read the whole library by default. If a reference conflicts with an invariant or installed-version evidence, resolve the conflict before copying its example.
 - [api-contract.md](../../docs/api-contract.md) — shared API and error conventions.
-- [index.md](../../frontend/index.md) — select UI references.
-- [index.md](../../backend/index.md) — select API references.
+- [Vertical slice](../../docs/vertical-slice.md) — ownership, dispatch and acceptance paths. Load frontend or backend separately only for affected code.
 - [compatibility-policy.md](../../docs/compatibility-policy.md) — version changes.
 
 ## Verification gates

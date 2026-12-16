@@ -1,23 +1,18 @@
 # Data Fetching Patterns
 
+> Ownership gate. When FastAPI owns a resource, use a request-scoped typed client for every read and write. Direct database snippets apply exclusively to Next-owned domains. Never duplicate policy, payment processing, search indexing or transactions in the UI. Server Actions must authenticate, validate, forward only approved fields and let the owning service authorize the operation. Client helpers below represent project-specific adapters.
+
 Next.js 16 App Router · React 19.3 · TanStack Query v5 · TypeScript strict
 
 ---
 
 ## Pre-fetch checklist
 
-Answer these 4 questions before writing any fetch:
-
-1. Does this data change per-user? → **no**: cache it · **yes**: dynamic (no `'use cache'`)
-2. Does this data change per-request? → **no**: use `'use cache'` · **yes**: skip cache
-3. Is this fetched in multiple places? → **yes**: lift to a shared async function
-4. Is this blocking render? → **yes**: stream it with `<Suspense>`
-
----
+Check installed Next.js and `cacheComponents: true` before using this model. With Cache Components disabled use the existing request or fetch caching model. Keep private data uncached by default. Classify public data by tolerated staleness. Deduplicate repeated requests and stream independent slow boundaries.
 
 ## Part 1 — The `'use cache'` directive (Next.js 16)
 
-The primary caching primitive. Add `'use cache'` at the top of any async Server Component or async function that fetches stable data. Pair with `cacheTag()` for targeted invalidation and `cacheLife()` for expiry.
+For public, stale-tolerant data add `'use cache'` at the top of any async Server Component or async function that fetches stable data. Pair with `cacheTag()` for targeted invalidation and `cacheLife()` for expiry.
 
 ```ts
 // features/products/api/getProducts.ts
@@ -27,35 +22,15 @@ import { cacheTag, cacheLife } from 'next/cache'
 export async function getProducts(): Promise<Product[]> {
   cacheTag('products')
   cacheLife('hours') // built-in profiles: seconds, minutes, hours, days, weeks
-  const res = await fetch('https://api.example.com/products')
-  return res.json()
+  const res = await fetch('https://api.example.com/products', { signal: AbortSignal.timeout(5000) })
+  if (!res.ok) throw new Error('Catalog unavailable')
+  return publishedProductListSchema.parse(await res.json())
 }
 ```
 
-Invalidate from a Server Action:
+Use the [typed mutation example](server-actions.md) and invalidate only after the service confirms a committed change.
 
-```ts
-'use server'
-import { revalidateTag } from 'next/cache'
-
-export async function createProduct(data: FormData) {
-  await db.product.create(...)
-  revalidateTag('products', 'max') // second arg required in Next.js 16
-}
-```
-
-`cacheLife` built-in profiles:
-
-| Profile | Duration |
-|---------|----------|
-| `'seconds'` | 1 second |
-| `'minutes'` | 1 minute |
-| `'hours'` | 1 hour |
-| `'days'` | 1 day |
-| `'weeks'` | 1 week |
-| `'max'` | 1 year |
-
----
+A `cacheLife` profile has three independent values. For example the built-in hours profile has 5 minutes of client stale time, 1 hour to server revalidation and 1 day to expiration. Inspect configuration overrides and [current profiles](https://nextjs.org/docs/app/api-reference/functions/cacheLife). Use updateTag in a Server Action for immediate visibility and revalidateTag with max only for stale-tolerant consumers.
 
 ## Part 2 — Server Component data fetching patterns
 
@@ -71,7 +46,7 @@ export default async function ProductsPage() {
 
 ### Pattern 2: Parallel fetches with Promise.all
 
-Never `await` independent fetches sequentially. Always `Promise.all`.
+Start independent bounded requests together where capacity allows. Use separate boundaries when partial success is useful.
 
 ```tsx
 // app/dashboard/page.tsx
@@ -94,7 +69,7 @@ const notifications = await getNotifications() // waits another 150ms — total:
 
 **Right:**
 ```tsx
-const [user, stats, notifications] = await Promise.all([...]) // total: 200ms (slowest)
+const [user, stats, notifications] = await Promise.all([getUser(), getStats(), getNotifications()]) // total: 200ms (slowest)
 ```
 
 ### Pattern 3: Streaming with Suspense
@@ -155,7 +130,7 @@ Rule: Never put `cookies()`, `headers()`, or any per-request read inside a `'use
 
 ## Part 3 — Client-side fetching with TanStack Query
 
-Rule: Use TanStack Query for all client-side data fetching. Never `useEffect` + `fetch`.
+For interactive queries use the existing client cache. The following example assumes public products and TanStack Query. For private data include the visibility scope and clear the prior cache on identity changes.
 
 ### Standard query
 
@@ -186,7 +161,7 @@ export default async function ProductsPage() {
   const queryClient = new QueryClient()
   await queryClient.prefetchQuery({
     queryKey: productKeys.list({}),
-    queryFn: getProducts,
+    queryFn: () => getProducts({}),
   })
   return (
     <HydrationBoundary state={dehydrate(queryClient)}>
@@ -221,7 +196,7 @@ export function useOrderStatus(orderId: string) {
 
 | Data type | Strategy | Implementation |
 |-----------|----------|----------------|
-| Static reference data (countries, categories) | Cache indefinitely | `cacheLife('weeks')` |
+| Static reference data (countries, categories) | Bounded long-lived cache | `cacheLife('weeks')` |
 | Product catalog | Cache with tag | `cacheTag('products')` + `revalidateTag('products', 'max')` on mutation |
 | Private user profile | Request-local by default | Authenticate and authorize before fetching; no shared cache of private data unless isolation is proven |
 | User-specific data | Per-request dynamic | No `'use cache'`, read from session |
@@ -233,27 +208,16 @@ export function useOrderStatus(orderId: string) {
 
 ## Part 5 — Error handling in Server Components
 
-Use `catchError()` from `next/error`. Do not `try/catch` around `notFound()` or `redirect()`.
+For a missing record call `notFound()`. For an unexpected server error let the route's `error.tsx` or an enclosing [compatible error boundary](error-handling.md) handle recovery. Avoid catching redirects or not-found control flow.
 
 ```tsx
-// app/products/[id]/page.tsx
-import { catchError } from 'next/error'
-import { notFound } from 'next/navigation'
-
-export default catchError(
-  async function ProductPage({ params }: { params: Promise<{ id: string }> }) {
-    const { id } = await params
-    const product = await getProduct(id)
-    if (!product) notFound()
-    return <ProductDetail product={product} />
-  },
-  ({ error }) => (
-    <div role="alert">Failed to load product. Please try again.</div>
-  )
-)
+export default async function ProductPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  const product = await getProduct(id)
+  if (!product) notFound()
+  return <ProductDetail product={product} />
+}
 ```
-
----
 
 ## Part 6 — Root params (Next.js 16)
 
@@ -265,7 +229,7 @@ import { lang } from 'next/root-params'
 
 export async function getLocalizedProducts() {
   const { lang: locale } = await lang()
-  return db.product.findMany({ where: { locale } })
+  return publicApi.listPublishedProducts({ locale })
 }
 ```
 
@@ -288,12 +252,12 @@ export async function getLocalizedProducts() {
 
 - [ ] Independent fetches use `Promise.all`
 - [ ] Slow data wrapped in `<Suspense>` with skeleton fallback
-- [ ] Stable data has `'use cache'` + `cacheTag` + `cacheLife`
+- [ ] Cached public data has a freshness budget and compatible configuration
 - [ ] User-specific data has no `'use cache'`
 - [ ] No `cookies()` / `headers()` inside `'use cache'` functions
-- [ ] Client fetches use TanStack Query, not `useEffect`
-- [ ] Mutations call `revalidateTag('tag', 'max')` or `invalidateQueries` after success
-- [ ] Error handling uses `catchError()` from `next/error`
+- [ ] Remote state has one owner, cancellation and error handling
+- [ ] Mutations reconcile affected state with the required visibility guarantee
+- [ ] Failures have a compatible route or component boundary
 
 ## Cache isolation and consistency gate
 

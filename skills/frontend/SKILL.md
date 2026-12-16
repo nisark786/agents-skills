@@ -19,6 +19,9 @@ Local interaction → component state; URL-shareable state → router; remote da
 2. Implement the smallest compatible component and data boundary; use existing tokens, typed contracts and runtime validation.
 3. Verify authorization at server boundaries, cache isolation, keyboard navigation and responsive behavior.
 
+## Application check
+Select dependencies by demonstrated need. Inspect cache configuration before choosing directives. Prefer a server read, a URL for shareable filters and local state for interactions. Verify ref, focus and stale response behavior after mutation.
+
 ## Mandatory rules
 Keep credentials out of browser persistence; treat UI permission checks as UX only; use WCAG 2.2 AA as the recommended baseline.
 

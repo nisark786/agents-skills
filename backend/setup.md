@@ -4,9 +4,9 @@ Prescriptive scaffold for a production FastAPI backend. Run the **Intake** first
 
 ---
 
-## Intake — ask the user these questions before starting
+## Intake — inspect first
 
-Ask all 7 questions up front, record answers, then follow the steps below.
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — Service shape**
 > "Is this a monolith API (one codebase, many features), a microservice (single domain, small and focused), or a platform API (public-facing, versioned `/api/v1/`)?"
@@ -29,7 +29,7 @@ Ask all 7 questions up front, record answers, then follow the steps below.
 - JWT self-hosted (most common) → use `JWT` tags
 - JWT + Google/GitHub OAuth → use `JWT` + `OAUTH` tags
 - API key only (service-to-service) → use `APIKEY` tags
-- No auth (internal service) → skip all auth steps
+- Public data only → document anonymous access. Internal services still require a trust boundary.
 
 **Q4 — API versioning**
 > "Do you need `/api/v1/` versioned routing from day one?"
@@ -41,7 +41,7 @@ Ask all 7 questions up front, record answers, then follow the steps below.
 > "Do you need background task processing?"
 
 - Simple (fire-and-forget, no retries needed) → use `BG_SIMPLE` tags
-- Robust (retries, scheduling, Redis-backed) → use `BG_ARQ` tags
+- Existing ARQ installation only → use `BG_ARQ` tags
 - Heavy (existing Celery team) → use `BG_CELERY` tags
 - No → skip all `BG_*` tags
 
@@ -79,7 +79,7 @@ source .venv/bin/activate   # Windows: .venv\Scripts\activate
 uv add 'fastapi>=0.121.0' uvicorn[standard] pydantic pydantic-settings
 
 # [PG] PostgreSQL
-uv add sqlalchemy asyncpg alembic
+uv add 'sqlalchemy[asyncio]>=2,<3' asyncpg alembic
 
 # [REDIS] Redis
 uv add redis
@@ -95,14 +95,16 @@ uv add authlib httpx
 
 # [APIKEY] API key auth — no extra deps needed
 
-# [BG_ARQ] ARQ task queue
-uv add arq
+# [BG_ARQ] Existing deployments only, retain reviewed lock
+uv sync --locked
 
 # [BG_CELERY] Celery
 uv add celery[redis] flower
 
 # Dev dependencies — always
 uv add --dev pytest pytest-asyncio httpx ruff mypy
+# When using EmailStr:
+uv add 'pydantic[email]'
 
 # [PG] Dev: DB testing
 uv add --dev pytest-asyncio anyio
@@ -116,7 +118,7 @@ uv add --dev pytest-asyncio anyio
 
 ### [A] [C] Monolith / Platform API
 
-Create this exact structure. Run each `mkdir` and `touch` command:
+For a new project create only directories and modules required by the chosen feature. Skip optional adapters and preserve existing files.
 
 ```bash
 mkdir -p app/core app/shared app/features/users
@@ -286,10 +288,19 @@ class Settings(BaseSettings):
 
     # [APIKEY]
     api_key_header: str = "X-API-Key"
-    api_key: str                        # generate: openssl rand -hex 32
+    # Resolve approved key records via the credential repository.
 
     # [TENANT]
     tenant_header: str = "X-Tenant-ID"
+
+    # [JWT] This profile requires a generated 32-byte hex secret.
+    @field_validator("secret_key")
+    @classmethod
+    def validate_secret(cls, v: str) -> str:
+        import re
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", v) or len(set(v)) == 1:
+            raise ValueError("Supply a generated signing secret")
+        return v
 
     @field_validator("environment")
     @classmethod
@@ -327,7 +338,7 @@ MONGODB_URL=mongodb://localhost:27017
 MONGODB_DB=mydb
 
 # [JWT]
-SECRET_KEY=changeme-generate-with-openssl-rand-hex-32
+SECRET_KEY=  # supply 32 random bytes as hex through the secret manager
 ALGORITHM=HS256
 JWT_ISSUER=https://api.example.invalid
 JWT_AUDIENCE=my-api
@@ -335,7 +346,7 @@ ACCESS_TOKEN_EXPIRE_MINUTES=30
 REFRESH_TOKEN_EXPIRE_DAYS=7
 
 # [APIKEY]
-API_KEY=changeme-generate-with-openssl-rand-hex-32
+API_KEY_HEADER=X-API-Key
 ```
 
 ---
@@ -537,24 +548,7 @@ Read [authentication.md](authentication.md) and use its canonical security utili
 
 ### [APIKEY] core/security.py
 
-```python
-from fastapi import HTTPException, Security, status
-from fastapi.security import APIKeyHeader
-from app.core.config import settings
-
-api_key_header = APIKeyHeader(name=settings.api_key_header, auto_error=False)
-
-
-async def verify_api_key(api_key: str = Security(api_key_header)) -> str:
-    if api_key != settings.api_key:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Invalid or missing API key",
-        )
-    return api_key
-```
-
----
+Use the [API-key verifier](authentication.md) with an authoritative key record, expiration, revocation and operation-specific access. Return a principal with scoped permissions. Never return the raw credential or embed it in application settings.
 
 ## Step 8 — main.py (app factory + lifespan)
 
@@ -576,7 +570,7 @@ from app.core.database import engine
 # [REDIS]
 # from app.core.database import close_redis
 
-from app.features.users.router import router as users_router
+# Import users_router only after the checks in Step 9.
 
 
 @asynccontextmanager
@@ -625,8 +619,8 @@ def create_app() -> FastAPI:
 
     # Register routers
     # [VER] versioned platform API — prefix every router:
-    # app.include_router(users_router, prefix="/api/v1/users", tags=["users"])
-    app.include_router(users_router, prefix="/users", tags=["users"])
+    # Once protected, mount a router that owns /users with only the version prefix.
+    # app.include_router(users_router, prefix="/api/v1")
 
     @app.get("/health")
     async def health() -> dict:
@@ -680,7 +674,7 @@ async def health() -> dict:
 
 ## Step 9 — First feature scaffold: users
 
-This demonstrates the Router → Service → Repository pattern that every feature follows.
+Adapt the following boundaries to the chosen project. The organization directory and login identity can have different lifecycles.
 
 ### app/shared/dependencies.py
 
@@ -688,164 +682,42 @@ Use the function-scoped DbSession alias from [dependency-injection.md](dependenc
 
 ---
 
-### app/features/users/model.py [PG]
+### Tenant directory model, schemas and operations [PG]
+
+Keep global identities separate from tenant directory entries. Choose uniqueness rules explicitly. For shared identities, enforce unique membership on (tenant_id, user_id) and never return personal fields from a different membership. Use [identity utilities](authentication.md) for sign-in. Require an active verified session, membership and a permission for the specific operation.
 
 ```python
-from sqlalchemy.orm import Mapped, mapped_column
-from sqlalchemy import String, Boolean
-from app.shared.base_model import BaseModel
-
-
-class User(BaseModel):
-    __tablename__ = "users"
-
-    email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
-    hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
-    full_name: Mapped[str] = mapped_column(String(255), nullable=False)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    is_superuser: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-
-    # [TENANT]
-    # tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
-```
-
-### app/features/users/schema.py
-
-```python
-import uuid
-from datetime import datetime
-from pydantic import BaseModel, EmailStr
-
-
-class UserCreate(BaseModel):
-    email: EmailStr
-    password: str
-    full_name: str
-
+from uuid import UUID
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 
 class UserUpdate(BaseModel):
-    full_name: str | None = None
-    email: EmailStr | None = None
-
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    full_name: str = Field(min_length=1, max_length=120)
+    expected_version: int = Field(ge=1)
 
 class UserResponse(BaseModel):
-    id: uuid.UUID
-    email: str
+    id: UUID
     full_name: str
-    is_active: bool
-    created_at: datetime
+    version: int
 
-    model_config = {"from_attributes": True}
-
-
-class UserList(BaseModel):
-    items: list[UserResponse]
-    total: int
-    page: int
-    page_size: int
-```
-
-**Rule:** `UserResponse` never includes `hashed_password` or other internal fields. The schema is the contract — the model is the persistence detail.
-
-### app/features/users/repository.py [PG]
-
-```python
-import uuid
-from sqlalchemy import select, func
-from sqlalchemy.ext.asyncio import AsyncSession
-from app.features.users.model import User
-
-
-class UserRepository:
-    def __init__(self, db: AsyncSession) -> None:
-        self._db = db
-
-    async def get_by_id(self, user_id: uuid.UUID | str) -> User | None:
-        result = await self._db.execute(select(User).where(User.id == user_id))
-        return result.scalar_one_or_none()
-
-    async def get_by_email(self, email: str) -> User | None:
-        result = await self._db.execute(select(User).where(User.email == email))
-        return result.scalar_one_or_none()
-
-    async def list(self, page: int = 1, page_size: int = 20) -> tuple[list[User], int]:
-        offset = (page - 1) * page_size
-        count_q = select(func.count()).select_from(User)
-        total = (await self._db.execute(count_q)).scalar_one()
-        result = await self._db.execute(select(User).offset(offset).limit(page_size))
-        return result.scalars().all(), total
-
-    async def create(self, **kwargs) -> User:
-        user = User(**kwargs)
-        self._db.add(user)
-        await self._db.flush()
-        await self._db.refresh(user)
-        return user
-
-    async def update(self, user: User, **kwargs) -> User:
-        for key, value in kwargs.items():
-            setattr(user, key, value)
-        await self._db.flush()
-        await self._db.refresh(user)
-        return user
-
-    async def delete(self, user: User) -> None:
-        await self._db.delete(user)
-        await self._db.flush()
-```
-
-### app/features/users/service.py
-
-```python
-import uuid
-from fastapi import HTTPException, status
-from app.features.users.repository import UserRepository
-from app.features.users.schema import UserCreate, UserUpdate, UserResponse, UserList
-
-# [JWT]
-from app.core.security import hash_password
-
-
-class UserService:
-    def __init__(self, repo: UserRepository) -> None:
-        self._repo = repo
-
-    async def get_user(self, user_id: uuid.UUID) -> UserResponse:
-        user = await self._repo.get_by_id(user_id)
-        if not user:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-        return UserResponse.model_validate(user)
-
-    async def list_users(self, page: int, page_size: int) -> UserList:
-        users, total = await self._repo.list(page, page_size)
-        return UserList(
-            items=[UserResponse.model_validate(u) for u in users],
-            total=total,
-            page=page,
-            page_size=page_size,
+async def get_directory_entry(db, grant, user_id: UUID) -> UserResponse:
+    # DirectoryEntry is the tenant-owned membership model. This grant allows
+    # tenant-wide directory reads. Add an owner predicate for self-only access.
+    row = (await db.execute(
+        select(DirectoryEntry.user_id.label("id"), DirectoryEntry.full_name,
+               DirectoryEntry.version).where(
+            DirectoryEntry.tenant_id == grant.tenant_id,
+            DirectoryEntry.user_id == user_id,
+            DirectoryEntry.active.is_(True),
         )
-
-    async def create_user(self, data: UserCreate) -> UserResponse:
-        existing = await self._repo.get_by_email(data.email)
-        if existing:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Email already registered",
-            )
-        user = await self._repo.create(
-            email=data.email,
-            full_name=data.full_name,
-            hashed_password=hash_password(data.password),  # [JWT]
-        )
-        return UserResponse.model_validate(user)
-
-    async def update_user(self, user_id: uuid.UUID, data: UserUpdate) -> UserResponse:
-        user = await self._repo.get_by_id(user_id)
-        if not user:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-        updated = await self._repo.update(user, **data.model_dump(exclude_none=True))
-        return UserResponse.model_validate(updated)
+    )).mappings().one_or_none()
+    if row is None:
+        raise NotFoundError("user_not_found", "User not found")
+    return UserResponse.model_validate(row)
 ```
+
+For a write, the service resolves the actor's current edit grant in the transaction and uses the [scoped mutation and pagination examples](crud-patterns.md). Update only full_name, increment the stored version and include expected_version in the predicate. Apply the same scope to totals, exports and caches. Treat a zero-row update as a missing record or an authorized conflict per policy. Keep role changes and credential actions in separate authenticated flows. Enforce uniqueness in the database and handle only the intended named constraint. For external registration avoid account enumeration.
 
 ### app/features/users/router.py
 
@@ -855,13 +727,7 @@ Implement the contract in [authorization](../skills/authorization/SKILL.md), the
 
 ---
 
-### app/features/users/__init__.py
-
-```python
-from app.features.users.router import router  # noqa: F401
-```
-
----
+Export the router only after the policy and tests above exist. Keep an unfinished feature unmounted.
 
 ## Step 10 — Deployment files
 
@@ -973,18 +839,14 @@ curl http://localhost:8000/health
 uv run alembic upgrade head
 # Expected: no errors, users table created
 
-# [PG] 6. Create first user via /docs or curl
-curl -X POST http://localhost:8000/users/ \
-  -H "Content-Type: application/json" \
-  -d '{"email":"test@example.com","password":"secret","full_name":"Test User"}'
-# Expected: 201 with user object, no hashed_password in response
+# 6. Use the guarded API tests below. Never assume an anonymous admin create is allowed.
 
 # 7. Run tests
 uv run pytest
 # Expected: passed (0 failures)
 ```
 
-**Checkpoint:** `/docs` loads, `/health` returns `ok`, migrations run, POST /users/ returns 201 with no password fields in response.
+**Checkpoint:** Health and applicable migrations pass. An unfinished directory is unmounted. Once enabled, verify 401 anonymously, denial without the grant, a successful authorized request and safe fields.
 
 ---
 
@@ -997,8 +859,8 @@ Before marking setup complete:
 - [ ] `/health` endpoint returns `{"status": "ok"}`
 - [ ] `/docs` Swagger UI loads and shows all endpoints
 - [ ] `[PG]` `alembic upgrade head` runs with no errors
-- [ ] `[PG]` Users table created in database
-- [ ] `POST /users/` returns 201 — `hashed_password` NOT in response
+- [ ] `[PG]` Intended identity and membership tables verified against reviewed migrations
+- [ ] Directory writes reject anonymous and foreign requests. Responses omit `hashed_password` and private fields.
 - [ ] `.env` is in `.gitignore`, `.env.example` is committed
 - [ ] `settings.secret_key` fails startup if env var missing
 - [ ] `[DOCKER]` `docker compose up` starts API, DB, Redis healthy

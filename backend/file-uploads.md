@@ -4,7 +4,9 @@ Prescriptive patterns for handling file uploads securely. Run the **Intake** fir
 
 ---
 
-## Intake — ask the user before starting
+## Intake — inspect first
+
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — Storage backend**
 > "Where will uploaded files be stored?"

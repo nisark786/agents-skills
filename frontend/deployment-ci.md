@@ -71,8 +71,8 @@ AUTH_SECRET=test-secret-do-not-use-in-production
 import { z } from "zod"
 
 const clientSchema = z.object({
-  NEXT_PUBLIC_API_URL: z.string().url({ error: "NEXT_PUBLIC_API_URL must be a valid URL" }),
-  NEXT_PUBLIC_APP_URL: z.string().url({ error: "NEXT_PUBLIC_APP_URL must be a valid URL" }),
+  NEXT_PUBLIC_API_URL: z.url({ error: "NEXT_PUBLIC_API_URL must be a valid URL" }),
+  NEXT_PUBLIC_APP_URL: z.url({ error: "NEXT_PUBLIC_APP_URL must be a valid URL" }),
   NEXT_PUBLIC_SENTRY_DSN: z.string().optional(),
 })
 
@@ -90,7 +90,7 @@ const clientEnv = clientSchema.safeParse({
 
 if (!clientEnv.success) {
   console.error("Missing client environment variables:")
-  console.error(clientEnv.error.flatten().fieldErrors)
+  console.error(z.flattenError(clientEnv.error).fieldErrors)
   throw new Error("Invalid client environment configuration")
 }
 
@@ -99,7 +99,7 @@ const serverEnv = serverSchema.safeParse(process.env)
 
 if (typeof window === "undefined" && !serverEnv.success) {
   console.error("Missing server environment variables:")
-  console.error(serverEnv.error.flatten().fieldErrors)
+  console.error(z.flattenError(serverEnv.error).fieldErrors)
   throw new Error("Invalid server environment configuration")
 }
 

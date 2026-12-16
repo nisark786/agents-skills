@@ -4,7 +4,9 @@ Prescriptive performance guide. Address issues in the order listed — fix N+1 q
 
 ---
 
-## Intake — ask the user these questions before starting
+## Intake — inspect first
+
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — PostgreSQL?**
 > "Does this service use PostgreSQL with SQLAlchemy?"
@@ -354,23 +356,9 @@ result = await session.execute(
 )
 ```
 
-### PATCH endpoints: exclude unset fields
+### PATCH writes
 
-```python
-@router.patch("/{user_id}", response_model=UserResponse)
-async def update_user(
-    user_id: uuid.UUID,
-    data: UserUpdate,
-    service: ServiceDep,
-    # response_model_exclude_unset strips fields not set by caller:
-) -> UserResponse:
-    return await service.update_user(user_id, data)
-
-# In the router definition:
-router = APIRouter(route_class=APIRoute)
-# Or per-endpoint:
-@router.patch("/{user_id}", response_model=UserResponse, response_model_exclude_unset=True)
-```
+Use `model_dump(exclude_unset=True)` on the validated input DTO. Intersect with the operation's writable fields and preserve explicit null semantics. Scope the write by tenant and expected version. Response filtering is separate. Verify omitted, null and denied fields before optimizing serialization.
 
 ### GZip compression for large responses
 

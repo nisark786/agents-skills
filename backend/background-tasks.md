@@ -1,16 +1,18 @@
 # FastAPI — Background Tasks
 
-Prescriptive background task processing for FastAPI. Covers built-in BackgroundTasks, ARQ (async + Redis), and Celery.
+For new workloads choose by recovery needs. Use in-process tasks only when loss on restart is acceptable. For modest durable work consider a PostgreSQL queue with bounded leases. Compare Celery for distributed jobs and Temporal for long-running workflows with compensation. Evaluate async workers against maintenance, throughput, redelivery and operational cost. [ARQ](https://github.com/python-arq/arq) is maintenance-only. Its sections apply exclusively to existing systems. Plan a replay-safe migration before replacement.
 
 ---
 
-## Intake — ask before starting
+## Intake — inspect first
+
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — Task complexity**
 > "What kind of background processing do you need?"
 
 - Simple fire-and-forget (send email after response, no retry needed) → use `[BG_SIMPLE]` tags
-- Robust async (retries, Redis-backed job queue, scheduling) → use `[BG_ARQ]` tags
+- Existing ARQ deployment only → use `[BG_ARQ]` tags
 - Heavy / existing team Celery experience → use `[BG_CELERY]` tags
 
 **Q2 — Scheduled / cron jobs**
@@ -31,7 +33,7 @@ Prescriptive background task processing for FastAPI. Covers built-in BackgroundT
 
 ```bash
 # [BG_ARQ]
-uv add arq
+uv sync --locked  # existing ARQ deployment
 
 # [BG_CELERY]
 uv add "celery[redis]" flower
@@ -332,7 +334,7 @@ async def create(data: ..., db: DbSession, background_tasks: BackgroundTasks):
 # RIGHT — create a new session inside the task
 async def some_task() -> None:
     async with AsyncSessionFactory() as db:
-        # do work with fresh session
+        await perform_job(db)
 
 # WRONG — non-idempotent task (double-charges on retry)
 async def charge_card(ctx, user_id, amount):

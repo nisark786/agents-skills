@@ -4,7 +4,9 @@ Prescriptive patterns for routing, response models, status codes, and OpenAPI do
 
 ---
 
-## Intake — ask before starting
+## Intake — inspect first
+
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — API versioning?**
 > "Do you need `/api/v1/` versioned routing from the start?"
@@ -53,17 +55,10 @@ from app.features.auth.router import router as auth_router
 def create_app() -> FastAPI:
     app = FastAPI(...)
 
-    # [VER] versioned prefix — all endpoints become /api/v1/users, /api/v1/posts, etc.
-    PREFIX = "/api/v1"
+# Each feature router owns its resource prefix (/posts etc.) exactly once.
+    for feature in (auth_router, users_router, posts_router):
+        app.include_router(feature, prefix="/api/v1")  # omit prefix for unversioned routes
 
-    app.include_router(auth_router,  prefix=f"{PREFIX}/auth",  tags=["auth"])   # [VER]
-    app.include_router(users_router, prefix=f"{PREFIX}/users", tags=["users"])  # [VER]
-    app.include_router(posts_router, prefix=f"{PREFIX}/posts", tags=["posts"])  # [VER]
-
-    # Non-versioned alternative:
-    # app.include_router(auth_router,  prefix="/auth")
-    # app.include_router(users_router, prefix="/users")
-    # app.include_router(posts_router, prefix="/posts")
     return app
 ```
 
@@ -99,32 +94,34 @@ app/
 from app.features.users.v1.router import router as users_v1_router
 from app.features.users.v2.router import router as users_v2_router
 
-app.include_router(users_v1_router, prefix="/api/v1/users")
-app.include_router(users_v2_router, prefix="/api/v2/users")
+app.include_router(users_v1_router, prefix="/api/v1")
+app.include_router(users_v2_router, prefix="/api/v2")
 ```
 
 ---
 
 ## Part 2 — Response models
 
-**Rule:** Every endpoint must have `response_model=`. Never return a raw dict, a SQLAlchemy model, or a plain `str`.
+For JSON routes declare an explicit output DTO via response_model or return annotation. For empty 204, streaming and file responses document the actual media type and status. Here ServiceDep means an authenticated service bound to a verified principal. Each method checks its operation and tenant scope.
 
 ```python
 # WRONG — leaks hashed_password, internal fields
-@router.get("/{id}")
+@router.get("/{user_id}")
 async def get_user(user_id: uuid.UUID, db: DbSession):
     return await db.get(User, user_id)  # returns ORM object directly
 
 # RIGHT
-@router.get("/{id}", response_model=UserResponse)
+@router.get("/{user_id}", response_model=UserResponse)
 async def get_user(user_id: uuid.UUID, service: ServiceDep):
     return await service.get_user(user_id)
 ```
 
-### PATCH — exclude unset fields
+### PATCH — apply only allowed fields supplied by the caller
+
+Use `data.model_dump(exclude_unset=True)` in the service and an explicit writable-field allowlist. Decide whether explicit null clears the field. Response serialization settings do not limit writes.
 
 ```python
-@router.patch("/{id}", response_model=UserResponse, response_model_exclude_unset=True)
+@router.patch("/{user_id}", response_model=UserResponse)
 async def update_user(
     user_id: uuid.UUID,
     data: UserUpdate,
@@ -138,10 +135,10 @@ async def update_user(
 ```python
 from fastapi import Response
 
-@router.delete("/{id}", status_code=204)
-async def delete_user(user_id: uuid.UUID, service: ServiceDep) -> None:
+@router.delete("/{user_id}", status_code=204)
+async def delete_user(user_id: uuid.UUID, service: ServiceDep) -> Response:
     await service.delete_user(user_id)
-    # Return nothing — FastAPI sends 204 with empty body
+    return Response(status_code=204)
 ```
 
 ### Async operations — 202 Accepted
@@ -179,18 +176,18 @@ from fastapi import Path
 
 @router.get("/{user_id}", response_model=UserResponse)
 async def get_user(
+    service: ServiceDep,
     user_id: uuid.UUID = Path(
         ...,
         title="User ID",
         description="UUID of the user to retrieve",
         example="550e8400-e29b-41d4-a716-446655440000",
     ),
-    service: ServiceDep,
 ):
     return await service.get_user(user_id)
 ```
 
-**Rule:** Always use `uuid.UUID` for ID path params — FastAPI validates the format and returns 422 automatically. Never use `str` or `int` for UUIDs.
+Match path variables to function parameters and declared identifier types. For UUIDs use `uuid.UUID`. A parsed identifier does not confer access.
 
 ### Query parameters
 
@@ -206,11 +203,11 @@ class PostStatus(str, Enum):
 
 @router.get("/", response_model=PostList)
 async def list_posts(
-    pagination: Pagination,                                   # class-based dep
+    service: ServiceDep,
+    pagination: Pagination,
     status: PostStatus | None = Query(None, description="Filter by status"),
     search: str | None = Query(None, min_length=1, max_length=100),
     sort_by: str = Query("created_at", pattern="^(created_at|updated_at|title)$"),
-    service: ServiceDep,
 ):
     return await service.list_posts(pagination, status=status, search=search, sort_by=sort_by)
 ```
@@ -220,7 +217,11 @@ async def list_posts(
 Collect optional query params into a filter schema rather than individual params for more than 3 filters:
 
 ```python
+from pydantic import BaseModel, Field
+
 class PostFilters(BaseModel):
+    page: int = Field(1, ge=1)
+    page_size: int = Field(20, ge=1, le=100)
     status: PostStatus | None = None
     author_id: uuid.UUID | None = None
     tag: str | None = None
@@ -232,10 +233,9 @@ class PostFilters(BaseModel):
 @router.get("/", response_model=PostList)
 async def list_posts(
     filters: Annotated[PostFilters, Query()],  # Query() spreads model fields as query params
-    pagination: Pagination,
     service: ServiceDep,
 ):
-    return await service.list_posts(filters, pagination)
+    return await service.list_posts(filters)
 ```
 
 ---
@@ -255,11 +255,11 @@ async def create_post(data: PostCreate, service: ServiceDep):
 ```python
 from fastapi import Body
 
-@router.post("/{id}/publish", response_model=PostResponse)
+@router.post("/{post_id}/publish", response_model=PostResponse)
 async def publish_post(
+    service: ServiceDep,
     post_id: uuid.UUID,
     publish_at: datetime | None = Body(None, embed=True, description="Schedule time (UTC)"),
-    service: ServiceDep,
 ):
     return await service.publish_post(post_id, publish_at)
 ```
@@ -271,10 +271,10 @@ from fastapi import Form, UploadFile, File
 
 @router.post("/", response_model=DocumentResponse, status_code=201)
 async def upload_document(
+    service: ServiceDep,
     title: str = Form(..., min_length=1, max_length=255),
     description: str | None = Form(None),
     file: UploadFile = File(..., description="PDF or DOCX only"),
-    service: ServiceDep,
 ):
     return await service.upload_document(title, description, file)
 ```
@@ -294,7 +294,7 @@ async def upload_document(
     summary="List posts",
     description="Returns a paginated list of posts. Filter by status, author, or tag.",
 )
-async def list_posts(...):
+async def list_posts(service: ServiceDep):
     ...
 ```
 
@@ -354,7 +354,9 @@ app = FastAPI(
 
 ---
 
-## Part 7 — Complete worked example: Posts router
+## Part 7 — Posts router with authenticated service
+
+The service stores the verified actor as a request-local input. Resolve current membership and the operation grant per method, including list and get. Bind the grant to every query, mutation and count using [scoped data access](crud-patterns.md). Only accept a client-selected tenant after checking membership. Do not infer tenant administration from a global role.
 
 ```python
 # app/features/posts/router.py
@@ -376,8 +378,8 @@ router = APIRouter(
 )
 
 
-def get_service(db: DbSession) -> PostService:
-    return PostService(PostRepository(db))
+def get_service(db: DbSession, actor: CurrentUser) -> PostService:
+    return PostService(PostRepository(db), actor=actor)
 
 
 ServiceDep = Annotated[PostService, Depends(get_service)]
@@ -393,8 +395,6 @@ async def list_posts(
     service: ServiceDep,
     pagination: Pagination,
     status_filter: PostStatus | None = Query(None, alias="status"),
-    # [AUTH] only my posts:
-    # current_user: CurrentUser,
 ):
     return await service.list_posts(pagination, status=status_filter)
 
@@ -405,8 +405,8 @@ async def list_posts(
     summary="Get post",
 )
 async def get_post(
-    post_id: uuid.UUID = Path(..., description="Post UUID"),
     service: ServiceDep,
+    post_id: uuid.UUID = Path(..., description="Post UUID"),
 ):
     return await service.get_post(post_id)
 
@@ -420,9 +420,8 @@ async def get_post(
 async def create_post(
     data: PostCreate,
     service: ServiceDep,
-    current_user: CurrentUser,  # [AUTH]
 ):
-    return await service.create_post(data, author_id=current_user.id)
+    return await service.create_post(data)
 
 
 @router.patch(
@@ -434,9 +433,8 @@ async def update_post(
     post_id: uuid.UUID,
     data: PostUpdate,
     service: ServiceDep,
-    current_user: CurrentUser,  # [AUTH]
 ):
-    return await service.update_post(post_id, data, actor=current_user)
+    return await service.update_post(post_id, data)
 
 
 @router.delete(
@@ -447,9 +445,9 @@ async def update_post(
 async def delete_post(
     post_id: uuid.UUID,
     service: ServiceDep,
-    current_user: CurrentUser,  # [AUTH]
-) -> None:
-    await service.delete_post(post_id, actor=current_user)
+) -> Response:
+    await service.delete_post(post_id)
+    return Response(status_code=204)
 
 
 @router.post(
@@ -461,10 +459,9 @@ async def delete_post(
 async def publish_post(
     post_id: uuid.UUID,
     service: ServiceDep,
-    current_user: CurrentUser,  # [AUTH]
     schedule_at: datetime | None = Body(None, embed=True),
 ):
-    return await service.publish_post(post_id, actor=current_user, schedule_at=schedule_at)
+    return await service.publish_post(post_id, schedule_at=schedule_at)
 ```
 
 ---
@@ -488,14 +485,14 @@ async def create_post(data: PostCreate, service: ServiceDep):
     return await service.create_post(data)
 
 # WRONG — no response_model
-@router.get("/{id}")
+@router.get("/{user_id}")
 async def get_user(user_id: uuid.UUID, db: DbSession) -> dict:
     user = await db.get(User, user_id)
     return user.__dict__  # leaks _sa_instance_state, hashed_password, etc.
 
 # WRONG — raw str/int path params for UUIDs
-@router.get("/{id}")
-async def get_user(id: str):  # no validation, injection risk
+@router.get("/{user_id}")
+async def get_user(user_id: str):  # no validation, injection risk
     ...
 ```
 
@@ -503,11 +500,11 @@ async def get_user(id: str):  # no validation, injection risk
 
 ## Checklist
 
-- [ ] Every endpoint has `response_model=` set
+- [ ] JSON output schema or documented non-JSON response matches runtime
 - [ ] Every endpoint has `summary=` for clean OpenAPI docs
 - [ ] UUID path params typed as `uuid.UUID` — not `str`
-- [ ] `status_code=201` on all POST endpoints
-- [ ] DELETE endpoints return `None`, status `204`, no `response_model`
+- [ ] POST uses 201 for creation, 202 for accepted work or the documented operation status
+- [ ] 204 responses return no body. Document any alternate delete response
 - [ ] All routers registered in `main.py` with correct prefix and tags
 - [ ] `[VER]` All routers prefixed with `/api/v1`
 - [ ] No business logic in route handlers — service layer only

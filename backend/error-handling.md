@@ -322,44 +322,18 @@ Call `configure_logging(debug=settings.debug)` inside the `lifespan` startup blo
 
 ## Step 8 — Service and repository usage
 
-**Repository** — raise on not found:
+**Scoped application errors.** Resolve an operation grant before loading a resource. Do not use a preliminary lookup alone to enforce uniqueness. Use a database constraint and translate only the expected conflict after rollback. Prefer the same response for inaccessible and missing private resources when existence is sensitive.
+
 ```python
-async def get_by_id(self, user_id: uuid.UUID) -> User:
-    result = await self._db.execute(select(User).where(User.id == user_id))
-    user = result.scalar_one_or_none()
-    if not user:
+async def get_user(self, user_id):
+    grant = await self.require_grant("users:read")
+    row = await self.repo.find_visible(grant, user_id)
+    if row is None:
         raise NotFoundError("user_not_found", "User not found")
-    return user
+    return UserResponse.model_validate(row)
 ```
 
-**Service** — raise on conflict:
-```python
-async def create_user(self, data: UserCreate) -> UserResponse:
-    existing = await self._repo.get_by_email(data.email)
-    if existing:
-        raise ConflictError("email_taken", "Email already registered", field="email")
-    # ...
-```
-
-**External service call** — wrap and re-raise:
-```python
-async def charge_card(self, amount: int, token: str) -> str:
-    try:
-        result = await stripe.PaymentIntent.create_async(amount=amount, source=token)
-        return result.id
-    except stripe.StripeError as exc:
-        logger.error("stripe_error", exc_info=True, amount=amount)
-        raise ExternalServiceError("payment_failed", "Payment processing failed") from exc
-```
-
-**Router** — no try/except:
-```python
-@router.get("/{user_id}", response_model=UserResponse)
-async def get_user(user_id: uuid.UUID, service: ServiceDep):
-    return await service.get_user(user_id)  # raises NotFoundError → 404 automatically
-```
-
----
+For provider errors log a redacted category and request ID. Distinguish retryable failures, definitive denials and unknown outcomes. Raise a typed service exception and translate it at the HTTP boundary. Never retry an uncertain charge as a new operation.
 
 ## Step 9 — HTTP 422 vs AppException validation errors
 
@@ -394,8 +368,9 @@ return JSONResponse(status_code=500, content={"detail": str(exc)})  # may expose
 
 # RIGHT — typed exception, router untouched
 async def delete_user(self, user_id: uuid.UUID) -> None:
-    user = await self._repo.get_by_id(user_id)  # raises NotFoundError if missing
-    await self._repo.delete(user)
+    grant = await self.require_grant("users:delete")
+    if not await self.repo.delete_visible(grant, user_id):
+        raise NotFoundError("user_not_found", "User not found")
 ```
 
 ---

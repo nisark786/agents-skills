@@ -4,7 +4,9 @@ Prescriptive middleware stack for FastAPI. Covers CORS, security headers, rate l
 
 ---
 
-## Intake — ask before starting
+## Intake — inspect first
+
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — API visibility**
 > "Is this a public API (called from browsers/mobile) or an internal service (called only by other services)?"
@@ -338,7 +340,7 @@ File upload endpoints have their own limit via `UploadFile` — see `file-upload
 allow_origins=["https://myapp.com"]  # in source code, can't change per environment
 
 # WRONG — credentials + wildcard
-allow_origins=["*"], allow_credentials=True  # browsers reject this
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True)  # avoid this combination
 
 # WRONG — DB call in middleware
 class MyMiddleware(BaseHTTPMiddleware):

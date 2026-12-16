@@ -1,180 +1,40 @@
 # Analytics & Monitoring
 
+> Ownership gate. When FastAPI owns a resource, use a request-scoped typed client for every read and write. Direct database snippets apply exclusively to Next-owned domains. Never duplicate policy, payment processing, search indexing or transactions in the UI. Server Actions must authenticate, validate, forward only approved fields and let the owning service authorize the operation. Client helpers below represent project-specific adapters.
+
 ## Stack
-- Sentry — error tracking + performance monitoring + session replay
+- Sentry — approved error and performance telemetry
 - PostHog — product analytics + feature flags
 - `useReportWebVitals` — Core Web Vitals reporting
-- `/api/health` — health check endpoint for uptime monitoring
+- `/api/ready` — readiness for required dependencies
 
 ---
 
-## Part 1 — Sentry setup
+## Part 1 — Error telemetry
 
-```bash
-pnpm add @sentry/nextjs
-pnpm dlx @sentry/wizard@latest -i nextjs
-```
+Use the project's approved observability SDK. For Sentry verify the installed Next.js integration and source map controls. Keep replay, automatic collection, network payload capture and optional tracking disabled until reviewed. Redact before transport. Removing email alone leaves URLs, breadcrumbs, console arguments, stack context, headers and attachments that can identify people. Scrub those fields and test actual outbound events with synthetic private values.
 
-```ts
-// sentry.client.config.ts
-import * as Sentry from '@sentry/nextjs'
+## Part 2 — Allowlisted events
 
-Sentry.init({
-  dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
-  environment: process.env.NEXT_PUBLIC_ENV,
-  tracesSampleRate: process.env.NEXT_PUBLIC_ENV === 'production' ? 0.1 : 1.0,
-  replaysSessionSampleRate: 0.1,
-  replaysOnErrorSampleRate: 1.0,
-  integrations: [Sentry.replayIntegration()],
-  beforeSend(event) {
-    if (event.user) {
-      delete event.user.email
-      delete event.user.ip_address
-    }
-    return event
-  },
-})
-```
+Use a purpose-specific adapter. The application supplies the policy and transport. The policy must reflect current consent and opt-out decisions on every call. Keep internal health monitoring distinct from optional product analytics. Restrict runtime fields even if a caller bypasses TypeScript.
 
 ```ts
-// sentry.server.config.ts
-import * as Sentry from '@sentry/nextjs'
+type Screen = 'catalog' | 'checkout'
+type Outcome = 'success' | 'rejected' | 'unknown'
 
-Sentry.init({
-  dsn: process.env.SENTRY_DSN,
-  environment: process.env.NODE_ENV,
-  tracesSampleRate: process.env.NODE_ENV === 'production' ? 0.1 : 1.0,
-})
-```
-
-```ts
-// next.config.ts
-import { withSentryConfig } from '@sentry/nextjs'
-
-const nextConfig = { ... }
-
-export default withSentryConfig(nextConfig, {
-  org: process.env.SENTRY_ORG,
-  project: process.env.SENTRY_PROJECT,
-  silent: true,
-  hideSourceMaps: true,       // source maps uploaded to Sentry, never served publicly
-  tunnelRoute: '/monitoring', // proxy through your domain — avoids ad blockers
-  disableLogger: true,
-})
-```
-
----
-
-## Part 2 — Error capturing
-
-```ts
-// src/lib/error-tracking.ts
-import * as Sentry from '@sentry/nextjs'
-
-type ErrorContext = {
-  userId?: string
-  action?: string
-  extra?: Record<string, unknown>
-}
-
-export function captureError(error: unknown, context?: ErrorContext) {
-  if (process.env.NODE_ENV === 'development') {
-    console.error('[Error]', error, context)
-    return
-  }
-  Sentry.withScope(scope => {
-    if (context?.userId) scope.setUser({ id: context.userId })
-    if (context?.action) scope.setTag('action', context.action)
-    if (context?.extra) scope.setExtras(context.extra)
-    Sentry.captureException(error)
-  })
+export function trackResult(screen: Screen, outcome: Outcome) {
+  if (!analyticsAllowed()) return
+  if (!['catalog', 'checkout'].includes(screen)) return
+  if (!['success', 'rejected', 'unknown'].includes(outcome)) return
+  emitApprovedEvent('operation_result', { screen, outcome })
 }
 ```
 
-Usage in Server Actions:
-```ts
-export async function createProduct(_prev: ActionResult, formData: FormData): Promise<ActionResult> {
-  try {
-    // ...
-  } catch (error) {
-    captureError(error, { action: 'createProduct' })
-    return fail('Failed to create product. Please try again.')
-  }
-}
-```
+A telemetry failure must never turn a successful business write into an error. Use bounded delivery with a safe drop policy for optional events. Capture only an approved error category and opaque correlation ID for unexpected failures. Never include raw exceptions in analytics.
 
-Rule: Never pass raw error messages or stack traces to `fail()` — only generic user-safe strings.
+## Part 3 — Product analytics lifecycle
 
----
-
-## Part 3 — PostHog analytics
-
-```bash
-pnpm add posthog-js posthog-node
-```
-
-```ts
-// src/lib/posthog.ts
-import PostHog from 'posthog-js'
-
-export function initPostHog() {
-  if (typeof window === 'undefined') return
-  PostHog.init(process.env.NEXT_PUBLIC_POSTHOG_KEY!, {
-    api_host: '/ingest',         // proxy through your domain
-    ui_host: 'https://us.posthog.com',
-    capture_pageview: false,     // manual — Next.js router handles navigation
-    capture_pageleave: true,
-    autocapture: false,          // explicit tracking only
-    persistence: 'memory',       // Reduces persistence; does not establish consent or legal compliance
-  })
-}
-```
-
-```tsx
-// src/providers/PostHogProvider.tsx
-'use client'
-import { useEffect } from 'react'
-import { usePathname, useSearchParams } from 'next/navigation'
-import posthog from 'posthog-js'
-import { initPostHog } from '@/lib/posthog'
-
-export function PostHogProvider({ children }: { children: React.ReactNode }) {
-  const pathname = usePathname()
-  const searchParams = useSearchParams()
-
-  useEffect(() => { initPostHog() }, [])
-
-  useEffect(() => {
-    posthog.capture('$pageview', { $current_url: window.location.origin + window.location.pathname })
-  }, [pathname, searchParams])
-
-  return <>{children}</>
-}
-```
-
-**Tracking events:**
-```ts
-import posthog from 'posthog-js'
-
-posthog.capture('product_added_to_cart', {
-  product_id: product.id,
-  price: product.price,
-  source: 'product_card',
-})
-
-// After login
-posthog.identify(user.id, {
-  plan: user.plan,
-  created_at: user.createdAt,
-})
-
-// After logout — always reset to prevent identity bleed
-posthog.reset()
-```
-
-Event naming convention: `noun_verb` (snake_case) — `product_added_to_cart`, `checkout_completed`, `plan_upgraded`.
-
----
+For PostHog or equivalent, initialize only after the applicable permission check. Disable automatic pageviews and autocapture where they could include sensitive content. Send route templates instead of actual URLs. Verify SDK-added properties at the transport, including referrers, page titles and persistent identifiers. On opt-out stop capture, discard unsent optional events and remove identifiers. Reset identity on logout and account changes. Test anonymous, accepted, refused, withdrawn and logout states.
 
 ## Part 4 — Feature flags
 
@@ -198,156 +58,41 @@ export async function isFeatureEnabled(flag: string, userId: string): Promise<bo
 
 ```tsx
 // Usage in Server Component
-const showNewCheckout = await isFeatureEnabled('new-checkout', session.user.id)
+const showNewCheckout = await isFeatureEnabled('new-checkout', approvedPseudonymousId)
 return showNewCheckout ? <NewCheckout /> : <LegacyCheckout />
 ```
 
-Rule: Always check feature flags server-side for gates that affect security or pricing. Client-side flags are for UI-only variations.
+Feature flags control rollout. Server policy independently enforces authorization, billing and entitlement. Use a safe default on provider failure. Do not send a raw identity to an external flag provider.
 
 ---
 
-## Part 5 — Web Vitals reporting
+## Part 5 — Web Vitals
 
-```tsx
-// src/components/WebVitalsReporter.tsx
-'use client'
-import { useReportWebVitals } from 'next/web-vitals'
-import posthog from 'posthog-js'
-import { captureError } from '@/lib/error-tracking'
+Use a stable callback with useReportWebVitals. Send only approved metric names, rounded values, normalized route and coarse device class when policy permits. Do not serialize the raw metric with DOM attribution. Compare field percentiles and lab measurements separately. Alert on sustained regressions and route each alert to an owner.
 
-export function WebVitalsReporter() {
-  useReportWebVitals(metric => {
-    posthog.capture('web_vital', {
-      name: metric.name,
-      value: metric.value,
-      rating: metric.rating,
-      navigationType: metric.navigationType,
-    })
+## Part 6 — Readiness
 
-    if (metric.rating === 'poor') {
-      captureError(new Error(`Poor ${metric.name}: ${metric.value}`), {
-        action: 'web-vitals',
-        extra: { metric },
-      })
-    }
-  })
-  return null
-}
-```
-
-```tsx
-// src/app/layout.tsx
-import { WebVitalsReporter } from '@/components/WebVitalsReporter'
-
-export default function RootLayout({ children }) {
-  return (
-    <html>
-      <body>
-        <WebVitalsReporter />
-        {children}
-      </body>
-    </html>
-  )
-}
-```
-
-**Targets — must pass in Lighthouse CI:**
-
-| Metric | Good | Poor |
-|--------|------|------|
-| LCP | ≤ 2500ms | > 4000ms |
-| CLS | ≤ 0.1 | > 0.25 |
-| INP | ≤ 200ms | > 500ms |
-| FCP | ≤ 1800ms | > 3000ms |
-| TTFB | ≤ 800ms | > 1800ms |
-
----
-
-## Part 6 — Health check endpoint
+For a Next.js gateway that requires FastAPI, probe the configured trusted readiness URL. Fetch resolves even for HTTP 503, so check response.ok. The API checks its own dependencies. Keep liveness independent of upstream readiness.
 
 ```ts
-// src/app/api/health/route.ts
-import { db } from '@/lib/db'
-
-export const dynamic = 'force-dynamic'
-
+// app/api/ready/route.ts
 export async function GET() {
-  const checks = await Promise.allSettled([
-    db.$queryRaw`SELECT 1`,
-    fetch(process.env.UPSTREAM_API_URL + '/health', {
-      signal: AbortSignal.timeout(2000),
-    }),
-  ])
-
-  const [dbCheck, apiCheck] = checks
-  const healthy = checks.every(c => c.status === 'fulfilled')
-
-  return Response.json(
-    {
-      status: healthy ? 'ok' : 'degraded',
-      checks: {
-        database: dbCheck.status === 'fulfilled' ? 'ok' : 'error',
-        upstream: apiCheck.status === 'fulfilled' ? 'ok' : 'error',
-      },
-      timestamp: new Date().toISOString(),
-    },
-    { status: healthy ? 200 : 503 }
-  )
+  try {
+    const url = new URL('/ready', process.env.INTERNAL_API_ORIGIN)
+    const response = await fetch(url, {
+      cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(2000),
+    })
+    if (response.ok) return Response.json({ status: 'ok' })
+  } catch {
+    // Timeout, configuration or network failure. Do not reveal internal URLs.
+  }
+  return Response.json({ status: 'unavailable' }, { status: 503 })
 }
 ```
 
-Rule: Return 503 (not 500) when degraded — uptime monitors treat 5xx as down, and 503 is the correct "service unavailable" signal.
+## Part 7 — First-party telemetry proxy
 
----
-
-## Part 7 — First-party telemetry proxy (respect consent and opt-outs)
-
-```ts
-// next.config.ts
-async rewrites() {
-  return [
-    {
-      source: '/ingest/static/:path*',
-      destination: 'https://us-assets.i.posthog.com/static/:path*',
-    },
-    {
-      source: '/ingest/:path*',
-      destination: 'https://us.i.posthog.com/:path*',
-    },
-    {
-      source: '/monitoring/:path*',
-      // Replace <id> with your Sentry org numeric ID from the DSN
-      destination: 'https://o<id>.ingest.sentry.io/api/:path*',
-    },
-  ]
-},
-```
-
-Both PostHog and Sentry requests route through your domain. Ad blockers cannot distinguish them from your own API calls.
-
----
-
-## Anti-patterns
-- Logging PII to Sentry or PostHog — strip in `beforeSend`, never send emails or passwords
-- `autocapture: true` — explicit event tracking only; autocapture captures passwords and PII
-- Not proxying analytics — ad blockers block `posthog.com` and `sentry.io` directly
-- Passing raw error messages to users — only generic `fail()` messages
-- Tracking every click — only business-significant events
-- Not calling `posthog.reset()` on logout — previous user's identity persists in next session
-- Checking feature flags client-side for security or billing gates
-
----
-
-## Checklist
-- [ ] `NEXT_PUBLIC_SENTRY_DSN` and `SENTRY_DSN` in environment variables, not committed
-- [ ] `hideSourceMaps: true` in Sentry `withSentryConfig`
-- [ ] `beforeSend` removes `email` and `ip_address` from Sentry user context
-- [ ] `tunnelRoute: '/monitoring'` and PostHog `api_host: '/ingest'` both proxied in `next.config.ts`
-- [ ] `posthog.reset()` called on logout
-- [ ] `WebVitalsReporter` added to root layout
-- [ ] `/api/health` returns 503 when any dependency check fails
-- [ ] Feature flags for security/billing gates checked server-side
-- [ ] `captureError` used in all Server Action catch blocks
+Use a proxy only with explicit purpose and reviewed routing. Restrict destinations and paths, drop incoming credentials, cap payloads and respect deliberate user blocking. Verify optional tracking stays off before consent, after withdrawal and on sensitive pages. Check secret and identifier redaction, source map exposure, exporter outage and dependency recovery.
 
 ## Privacy and observability gate
 

@@ -3,7 +3,7 @@
 Python + FastAPI production skill set. References are conditional defaults. Inspect existing project evidence before asking unresolved material questions. Apply only relevant sections.
 
 ## Stack
-FastAPI ≥0.121.0 for function-scoped dependencies · Python 3.13 · Pydantic v2 · SQLAlchemy 2.0 (async) · asyncpg · Alembic · Redis · ARQ · pytest + pytest-asyncio · httpx · uv
+FastAPI ≥0.121.0 for function-scoped dependencies · Python 3.13 · Pydantic v2 · SQLAlchemy 2.0 (async) · asyncpg · Alembic · Redis · workload-selected workers · pytest + pytest-asyncio · httpx · uv
 
 ---
 
@@ -22,7 +22,7 @@ FastAPI ≥0.121.0 for function-scoped dependencies · Python 3.13 · Pydantic v
 |------|---------------|
 | [routers-endpoints.md](./routers-endpoints.md) | APIRouter organisation, versioning (`/api/v1/`), response models, status codes, path/query/body params, background tasks, OpenAPI docs customisation |
 | [authentication.md](./authentication.md) | JWT access/refresh tokens, First-party login and OIDC Authorization Code + PKCE, login/logout/refresh endpoints, RBAC roles, `Can` permission dep, Google/GitHub OAuth2 option |
-| [crud-patterns.md](./crud-patterns.md) | Generic repository base, async CRUD operations, offset + keyset pagination, filtering, sorting, bulk insert/update/delete, soft delete |
+| [crud-patterns.md](./crud-patterns.md) | Scoped queries, optimistic concurrency, offset + keyset pagination, filtering, sorting, bulk insert/update/delete, soft delete |
 | [file-uploads.md](./file-uploads.md) | Multipart form uploads, magic byte validation, S3/R2 presigned URL flow, upload progress, Vercel Blob option, delete patterns |
 | [websockets.md](./websockets.md) | WebSocket endpoint, ConnectionManager (rooms/broadcast), authorized session or single-use connection ticket, graceful disconnect handling, heartbeat/ping-pong |
 
@@ -32,7 +32,7 @@ FastAPI ≥0.121.0 for function-scoped dependencies · Python 3.13 · Pydantic v
 | [error-handling.md](./error-handling.md) | AppException hierarchy, global exception handlers, structured error responses (`{ error: { code, message, field }, request_id }`), request ID logging, Sentry integration |
 | [validation-middleware.md](./validation-middleware.md) | CORS, trusted hosts, rate limiting (Redis rate limiting), security headers (CSP, HSTS), request size limits, input sanitisation |
 | [caching.md](./caching.md) | Redis cache-aside pattern, `@cached` decorator, cache invalidation, TTL strategy, cache key namespacing, avoid stale reads |
-| [background-tasks.md](./background-tasks.md) | FastAPI `BackgroundTasks` (simple), ARQ job definitions, retries, exponential backoff, scheduled jobs (cron), Celery option, job monitoring |
+| [background-tasks.md](./background-tasks.md) | FastAPI `BackgroundTasks` (simple), legacy ARQ job definitions, retries, exponential backoff, scheduled jobs (cron), Celery option, job monitoring |
 
 ### Quality
 | File | What it covers |

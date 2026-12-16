@@ -4,7 +4,9 @@ Prescriptive auth patterns for FastAPI. Run the Intake, then follow only the tag
 
 ---
 
-## Intake — ask before starting
+## Intake — inspect first
+
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — Auth type?**
 > "What authentication does this service need?"
@@ -193,75 +195,37 @@ AdminUser = Annotated[User, Depends(require_role(UserRole.ADMIN))]
 ModeratorOrAdmin = Annotated[User, Depends(require_role(UserRole.MODERATOR, UserRole.ADMIN))]
 ```
 
-**Can pattern** — object-level permission checks in service layer:
+**Tenant and object permissions**
+
+The role helper above can guard an explicitly global resource only. For a tenant resource derive permissions from its current membership, even when the user has an elevated role elsewhere. Resolve the authenticated subject first. Bind both the resource lookup and the conditional mutation to the verified tenant. Here `require_post_grant` checks active membership for the operation in the same transaction and protects it against concurrent revocation. Only a verified edit-any permission may remove the author predicate.
 
 ```python
-# app/features/posts/permissions.py
-from app.features.users.model import User, UserRole
-from app.features.posts.model import Post
+from sqlalchemy import update
 
-
-def can_edit_post(user: User, post: Post) -> bool:
-    return user.id == post.author_id or user.role == UserRole.ADMIN
-
-
-def can_delete_post(user: User, post: Post) -> bool:
-    return user.id == post.author_id or user.role in (UserRole.ADMIN, UserRole.MODERATOR)
+async def edit_post(db, actor, selected_tenant, post_id, change):
+    grant = await require_post_grant(db, actor, selected_tenant, "posts:edit")
+    stmt = update(Post).where(Post.tenant_id == grant.tenant_id,
+                              Post.id == post_id,
+                              Post.version == change.expected_version)
+    if not grant.edit_any:
+        stmt = stmt.where(Post.author_id == actor.id)
+    stmt = stmt.values(title=change.title, version=Post.version + 1).returning(Post.id)
+    result = await db.scalar(stmt)
+    if result is None:
+        raise NotFoundError("post_not_found", "Post unavailable")
+    return result
 ```
 
-Usage in service:
+For deletion require a distinct grant. Check affected rows before any downstream effect. Test foreign tenant, changed ownership, stale version and revoked role.
 
-```python
-from app.features.posts.permissions import can_edit_post
+## Part 9 — API key identity
 
-class PostService:
-    async def update_post(self, post_id, data, actor: User) -> PostResponse:
-        post = await self._repo.get_by_id(post_id)
-        if not post:
-            raise HTTPException(404, "Post not found")
-        if not can_edit_post(actor, post):
-            raise HTTPException(403, "Cannot edit this post")
-        updated = await self._repo.update(post, **data.model_dump(exclude_none=True))
-        return PostResponse.model_validate(updated)
-```
+Issue a random public key identifier and a separate high-entropy secret. Enforce uniqueness on the public identifier, store a verifier and show the secret only once. Use HTTPS and a dedicated header. Rate-limit attempts and redact the header. Never accept the raw key as a principal.
 
----
-
-## Part 9 — API key auth [APIKEY]
-
-```python
-# app/core/security.py (additions)
-import secrets
-from fastapi import Security, HTTPException, status
-from fastapi.security import APIKeyHeader
-from app.core.config import settings
-
-api_key_header_scheme = APIKeyHeader(name="X-API-Key", auto_error=False)
-
-
-def generate_api_key() -> tuple[str, str]:
-    """Returns (raw_key, hashed_key). Store only the hash. Send raw to client once."""
-    raw = secrets.token_urlsafe(32)
-    hashed = hash_password(raw)
-    return raw, hashed
-
-
-async def verify_api_key(
-    api_key: Annotated[str | None, Security(api_key_header_scheme)],
-    db: DbSession,
-) -> "ApiKey":
-    if not api_key:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="API key required")
-    # Look up indexed key ID/prefix; handle collisions explicitly and check status, scope, expiry and tenant.
-    from app.features.apikeys.repository import ApiKeyRepository
-    repo = ApiKeyRepository(db)
-    db_key = await repo.find_by_prefix(api_key[:8])  # enforce unique public key ID or handle collisions
-    if not db_key or not verify_password(api_key, db_key.hashed_key):  # run expensive verification in bounded thread pool
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
-    return db_key
-```
-
----
+1. Parse the documented bounded format. Reject absent or malformed credentials and unknown identifiers uniformly.
+2. Verify the secret with the configured verifier using bounded work. Require an active, unexpired and unrevoked key, active service identity and a matching intended audience. Deny if identity storage is unavailable.
+3. Return only the verified identity and scope. For each operation require current tenant membership, resource permission and key scope. Serialize sensitive writes with concurrent revocation where required.
+4. Test rotation overlap and retirement, foreign tenant, expired key, wrong audience, denied operation and unavailable store.
 
 ## Security rules — non-negotiable
 

@@ -1,5 +1,7 @@
 # Routing & Navigation Skill
 
+> Ownership gate. When FastAPI owns a resource, use a request-scoped typed client for every read and write. Direct database snippets apply exclusively to Next-owned domains. Never duplicate policy, payment processing, search indexing or transactions in the UI. Server Actions must authenticate, validate, forward only approved fields and let the owning service authorize the operation. Client helpers below represent project-specific adapters.
+
 ## Purpose
 This skill defines how routes are structured, how navigation works, how auth is enforced, and how loading/error states are handled per route in a Next.js 16 App Router application. These patterns are non-negotiable — deviating from them creates inconsistent behavior and security gaps.
 
@@ -282,7 +284,7 @@ export default function UsersError({ error, reset }: ErrorPageProps) {
       <AlertCircle className="h-12 w-12 text-destructive" />
       <h2 className="text-lg font-semibold">Something went wrong</h2>
       <p className="max-w-md text-sm text-muted-foreground">
-        {error.message || "An unexpected error occurred loading this page."}
+        Please try loading this page again.
       </p>
       <Button variant="outline" onClick={reset}>
         Try again
@@ -292,16 +294,13 @@ export default function UsersError({ error, reset }: ErrorPageProps) {
 }
 ```
 
-> **Next.js 16:** `catchError()` from `next/error` is a function-based alternative to a class-component `ErrorBoundary` that correctly handles `notFound()` and `redirect()` without interference. Use it instead of a manual class ErrorBoundary in Next.js 16+.
->
-> ```ts
-> import { catchError } from 'next/error'
-> ```
+See [error handling](error-handling.md) for version-specific component boundaries. Keep unexpected exception text off the page.
 
 ### Built-in offline detection
 
 ```tsx
-// Next.js 16 built-in — no custom hook needed
+'use client'
+// Verify the installed release exposes next/offline.
 import { useOffline } from 'next/offline'
 
 export function OfflineBanner() {
@@ -829,51 +828,7 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 
 ## Layer 12 — Server Actions (Form Navigation)
 
-For forms that navigate after submission — use Server Actions instead of API calls.
-
-```tsx
-// src/features/users/actions/create-user.action.ts
-"use server"
-
-import { redirect } from "next/navigation"
-import { z } from "zod"
-
-import { fail } from "@/lib/action-result"
-import { getServerSession } from "@/features/auth/server/get-server-session"
-import { createUser } from "@/features/users/api/users.api"
-
-const schema = z.object({
-  name: z.string().min(2),
-  email: z.string().email(),
-  role: z.enum(["admin", "editor", "viewer"]),
-})
-
-export async function createUserAction(formData: FormData) {
-  // Auth check FIRST — before any validation or processing
-  const session = await getServerSession()
-  if (!session) redirect("/login")
-
-  const result = schema.safeParse({
-    name: formData.get("name"),
-    email: formData.get("email"),
-    role: formData.get("role"),
-  })
-
-  if (!result.success) {
-    return fail("Validation failed", result.error.flatten().fieldErrors)
-  }
-
-  let userId: string
-  try {
-    const user = await createUser(result.data)
-    userId = user.id
-  } catch {
-    return fail("Failed to create user. Please try again.")
-  }
-
-  redirect(`/users/${userId}`)  // outside try/catch — redirect throws internally
-}
-```
+For navigation after a mutation follow the [Server Action contract](server-actions.md). Use the returned ID from the authorized service. Check it against the expected type and redirect only to a trusted local route after handling expected errors. A form role is never proof of privilege.
 
 ### Cache invalidation in Server Actions (Next.js 16)
 
@@ -884,8 +839,8 @@ Use `updateTag()` inside Server Actions for read-your-writes cache invalidation.
 import { updateTag } from 'next/cache'
 
 export async function saveUserAction(data: FormData) {
-  await db.user.update(...)
-  updateTag('user')  // invalidates 'user' cache tag, triggers re-fetch without page reload delay
+  await apiFor(await requireServerSession()).updateSelf(parseProfile(data))
+  updateTag('users')  // invalidates 'user' cache tag, triggers re-fetch without page reload delay
 }
 ```
 
@@ -893,16 +848,16 @@ export async function saveUserAction(data: FormData) {
 
 ### Explicit caching with `'use cache'` directive (Next.js 16)
 
-Add `'use cache'` to any page or component to opt it into the Cache Components model. Pair with `cacheTag()` and `revalidateTag()` for granular invalidation.
+Enable `cacheComponents: true` before using this model on public data. Pair with `cacheTag()` and `revalidateTag()` for granular invalidation.
 
-```ts
+```tsx
 // app/users/page.tsx
 'use cache'
 import { cacheTag } from 'next/cache'
 
 export default async function UsersPage() {
   cacheTag('users')  // associate this cache entry with the 'users' tag
-  const users = await db.user.findMany()
+  const users = await publicApi.listPublishedProfiles()
   return <UserList users={users} />
 }
 ```
@@ -913,7 +868,7 @@ To invalidate from a Server Action:
 import { revalidateTag } from 'next/cache'
 
 export async function deleteUserAction(id: string) {
-  await db.user.delete({ where: { id } })
+  await apiFor(await requireServerSession()).deleteUser(parseUserId(id))
   revalidateTag('users', 'max')  // busts all cache entries tagged 'users'
 }
 ```

@@ -4,7 +4,9 @@ Prescriptive patterns for real-time WebSocket connections. Run the **Intake** fi
 
 ---
 
-## Intake — ask the user before starting
+## Intake — inspect first
+
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — Authentication**
 > "Do WebSocket connections need to authenticate users?"

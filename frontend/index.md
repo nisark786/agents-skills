@@ -41,7 +41,7 @@ Next.js 16 · Supported TypeScript (strict) · Tailwind CSS v4 · shadcn/ui · Z
 | [authentication-patterns.md](./authentication-patterns.md) | Better Auth setup, token storage strategy, proxy.ts middleware, server session, RBAC, Can component, custom JWT option, security checklist |
 | [testing-patterns.md](./testing-patterns.md) | Testing pyramid, unit/hook/component/integration tests, MSW v3, Vitest v5, Playwright E2E, version-verified navigation tests |
 | [storybook.md](./storybook.md) | Storybook 8, story anatomy, interaction tests (play), MSW per-story handlers, accessibility stories, Chromatic CI |
-| [analytics-monitoring.md](./analytics-monitoring.md) | Sentry setup, captureError, PostHog analytics + feature flags, Web Vitals reporting, /api/health, consent-respecting telemetry proxy |
+| [analytics-monitoring.md](./analytics-monitoring.md) | Sentry controls, event allowlists, PostHog analytics + feature flags, Web Vitals reporting, /api/ready, consent-respecting telemetry proxy |
 
 ### Features & Integrations
 | File | What it covers |
@@ -94,7 +94,7 @@ Each reference is on-demand guidance subordinate to the persistent rules. When s
 
 ## Checklist reference
 
-Every skill ends with a checklist. Use before marking work complete:
+Use the relevant verification sections before marking work complete:
 
 - `setup.md` — `pnpm validate` passes
 - `component-patterns.md` — Component creation checklist

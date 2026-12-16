@@ -1,20 +1,20 @@
 # Component Patterns Skill
 
 ## Purpose
-This skill defines how every React component in this codebase is written, structured, and composed. These are not suggestions — they are the rules every agent and developer follows. Consistent patterns eliminate decision fatigue, prevent bugs, and make components predictable to read, test, and extend.
+Apply the following composition patterns when they fit existing conventions. Preserve accessibility, server boundaries and public behavior. Introduce tiers only to solve real reuse or complexity.
 
 ---
 
 ## The Four Component Tiers
 
-Every component belongs to exactly one tier. Never mix responsibilities across tiers.
+For larger codebases these tiers can clarify ownership. Skip layers with no useful responsibility.
 
 | Tier | Location | Responsibility | Imports from |
 |------|----------|----------------|--------------|
 | **Primitive** | `src/components/ui/` | Single-purpose, unstyled or base-styled (shadcn) | Nothing internal |
 | **Shared** | `src/components/shared/` | Composed from primitives, used in 2+ features | `ui/` only |
 | **Feature** | `src/features/<name>/components/` | Feature-specific UI with business context | `ui/`, `shared/`, own feature |
-| **Page** | `src/app/**/page.tsx` | Orchestrates layout and feature components | Features via `index.ts` |
+| **Page** | `src/app/**/page.tsx` | Orchestrates layout and feature components | Public feature entry points |
 
 **Rule:** imports only flow downward through the tiers. A primitive never imports a shared component. A shared component never imports a feature component. A page never reaches into a feature's internals.
 
@@ -22,21 +22,22 @@ Every component belongs to exactly one tier. Never mix responsibilities across t
 
 ## Component File Structure
 
-Every component follows this exact structure — no exceptions:
+Example for an interactive client component using CVA. Keep server components free of client hooks.
 
 ```tsx
-// 1. External imports (sorted by eslint-plugin-import)
+'use client'
+// 1. External imports
 import { useState } from "react"
 
 import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "@/lib/utils"
-import type { SomeType } from "@/types/some-type"
+
 
 // 2. Variants (CVA) — only if the component has visual variants
 const cardVariants = cva("...", {
-  variants: { ... },
-  defaultVariants: { ... },
+  variants: { variant: { outline: "border", plain: "" } },
+  defaultVariants: { variant: "plain" },
 })
 
 // 3. Props interface — always explicit, never inline
@@ -62,12 +63,14 @@ export function Card({ title, description, className, children, onAction, varian
   // 8. Render
   return (
     <div className={cn(cardVariants({ variant }), className)}>
-      ...
+      <button type="button" aria-expanded={isExpanded} onClick={handleToggle}>{title}</button>
+      {isExpanded && <div>{description}{children}</div>}
+      {onAction && <button type="button" onClick={onAction}>Apply</button>}
     </div>
   )
 }
 
-// 9. Display name — required for all components
+// 9. Optional display name for debugging
 Card.displayName = "Card"
 ```
 
@@ -90,7 +93,7 @@ Card.displayName = "Card"
 
 ## Pattern 1 — Component Variants with CVA
 
-Use CVA for any component that has more than one visual state. Never use ternaries in `className` for multi-variant components.
+Consider CVA when multiple variants and combinations justify a shared API.
 
 ```tsx
 import { cva, type VariantProps } from "class-variance-authority"
@@ -606,65 +609,40 @@ describe("UserCard", () => {
 
 ---
 
-## Pattern 10 — forwardRef Components
+## Pattern 10 — refs on React 19+
 
-Any component that wraps a native HTML element that callers might need to ref must use `forwardRef`.
+Use the ref prop for function components. Retain forwardRef only for an older React peer range or an interoperability constraint. Verify focus from a parent and accessible error association.
 
 ```tsx
-import { forwardRef } from "react"
+import { useId, type ComponentPropsWithRef } from "react"
 
-import { cn } from "@/lib/utils"
-
-interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {
-  label?: string
+type TextareaProps = ComponentPropsWithRef<"textarea"> & {
+  label: string
   error?: string
 }
 
-const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
-  ({ label, error, className, id, ...props }, ref) => {
-    const textareaId = id ?? label?.toLowerCase().replace(/\s+/g, "-")
-
-    return (
-      <div className="flex flex-col gap-1.5">
-        {label && (
-          <label className="text-sm font-medium" htmlFor={textareaId}>
-            {label}
-          </label>
-        )}
-        <textarea
-          ref={ref}
-          aria-invalid={!!error}
-          className={cn(
-            "flex min-h-20 w-full rounded-md border border-input bg-background px-3 py-2 text-sm",
-            "placeholder:text-muted-foreground",
-            "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-            "disabled:cursor-not-allowed disabled:opacity-50",
-            error && "border-destructive",
-            className,
-          )}
-          id={textareaId}
-          {...props}
-        />
-        {error && <p className="text-xs text-destructive">{error}</p>}
-      </div>
-    )
-  },
-)
-
-Textarea.displayName = "Textarea"
-
-export { Textarea }
+export function Textarea({ label, error, id, ref, ...props }: TextareaProps) {
+  const fallback = useId()
+  const field = id ?? fallback
+  const hint = [props["aria-describedby"], error && field + "-error"].filter(Boolean).join(" ")
+  return (
+    <div>
+      <label htmlFor={field}>{label}</label>
+      <textarea {...props} id={field} ref={ref} aria-invalid={error ? true : props["aria-invalid"]}
+        aria-describedby={hint || undefined} />
+      {error && <p id={field + "-error"}>{error}</p>}
+    </div>
+  )
+}
 ```
 
-**Rule:** Always set `displayName` on `forwardRef` components — React DevTools and error messages depend on it.
-
----
+[React ref migration](https://react.dev/reference/react/forwardRef)
 
 ## React 19 Patterns
 
 ### useEffectEvent()
 
-Stable in React 19.3. Extracts non-reactive logic from effects — the event handler always sees the latest values without being a dependency.
+Available since React 19.2. Extracts non-reactive logic from effects — the event handler always sees the latest values without being a dependency.
 
 ```ts
 import { useEffectEvent } from 'react'
@@ -686,7 +664,7 @@ Use `useEffectEvent` to separate reactive triggers (things the effect watches) f
 
 ### `<Activity>` Component
 
-Stable in React 19.3. Keeps hidden content mounted with `display: none` while preserving state. Better than conditional rendering for tab-like UIs where you need to maintain scroll position, form state, or avoid remounting expensive trees.
+Available since React 19.2. Keeps hidden content mounted with `display: none` while preserving state. Better than conditional rendering for tab-like UIs where you need to maintain scroll position, form state, or avoid remounting expensive trees.
 
 ```tsx
 import { Activity } from 'react'
@@ -791,23 +769,9 @@ return (
 )
 ```
 
-### Never default export components
-```tsx
-// WRONG — hard to refactor, breaks fast-refresh in some cases
-export default function UserCard() {}
+### Follow framework export conventions
 
-// RIGHT — named export always
-export function UserCard() {}
-```
-
-### Never use `React.FC` or `React.FunctionComponent`
-```tsx
-// WRONG — FC implicitly adds children prop, hides return type flexibility
-const Card: React.FC<CardProps> = ({ title }) => {}
-
-// RIGHT — plain function with explicit props
-function Card({ title }: CardProps) {}
-```
+Use the required default exports for Next.js pages, layouts and other special files. Follow project conventions for reusable components. Explicit props work with named functions or React.FC. Declare children when supported.
 
 ### Never spread unknown props onto DOM elements without filtering
 ```tsx
@@ -856,4 +820,4 @@ Before marking a component complete, verify every item:
 - [ ] Test file exists with at minimum: renders correctly, handles primary interaction, handles error state
 - [ ] No index used as `key`
 - [ ] No logic in JSX (extracted to variable above return)
-- [ ] `forwardRef` used if wrapping a native element
+- [ ] Ref reaches the intended node on the supported React version

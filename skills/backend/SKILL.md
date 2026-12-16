@@ -19,6 +19,9 @@ Synchronous request for bounded work; durable worker for recoverable long work. 
 2. Implement scoped queries and bounded I/O; commit before returning success.
 3. Test negative paths, rollback, concurrency and compatibility in affected boundaries.
 
+## Application check
+Use scoped projections for reads, totals and writes. Give either the service or dependency sole commit ownership. A flush is insufficient for publishing effects. Confirm failed commits produce neither success nor cache invalidation.
+
 ## Mandatory rules
 Authorize server-side, validate inputs, isolate tenants, use one session per concurrent task and preserve cancellation.
 

@@ -4,7 +4,9 @@ Prescriptive deployment guide. Run the **Intake** first — answers drive which 
 
 ---
 
-## Intake — ask the user these questions before starting
+## Intake — inspect first
+
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — Deployment target**
 > "Where will this service be deployed?"

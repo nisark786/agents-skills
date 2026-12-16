@@ -4,7 +4,9 @@ Async database configuration for SQLAlchemy 2.0 (PostgreSQL), Beanie/PyMongo Asy
 
 ---
 
-## Intake — ask before starting
+## Intake — inspect first
+
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — Database engine**
 > "Which database(s) does this service use?"
@@ -111,33 +113,23 @@ Route reads by consistency requirements, not HTTP verb: authorization, immediate
 
 ## Part 2 — [PG] Transaction Patterns
 
-### Default: session-per-request (auto-commit/rollback)
+### Choose one owner before the first query
 
-The `get_db` generator handles commit and rollback automatically. Use this for all single-operation endpoints.
-
-```python
-# In router — session commits on success, rolls back on any exception
-@router.post("/", response_model=PostResponse, status_code=201)
-async def create_post(data: PostCreate, service: ServiceDep):
-    return await service.create_post(data)
-```
-
-### Manual transactions for multi-step operations
-
-Use `session.begin()` when multiple repository calls must be atomic and you don't want partial commits if the second call fails.
+- **Dependency owns the transaction.** On FastAPI 0.121+ bind the generator with `Depends(get_db, scope="function")`. Use this same session for membership checks and all related writes. Propagate failures to the owner. A second `session.begin()` after an authentication query can conflict with SQLAlchemy autobegin. Do not open another outer transaction or explicitly commit in that service.
+- **Service owns the transaction.** Inject a session factory instead of an already active session. This works when the service must observe commit errors directly. Keep the route free of a second commit. Here the injected ports enforce tenant predicates and a conditional inventory decrement that raises on insufficient stock.
 
 ```python
-# app/features/orders/service.py
-from sqlalchemy.ext.asyncio import AsyncSession
-
-
-async def place_order(session: AsyncSession, data: OrderCreate) -> OrderResponse:
-    async with session.begin():
-        # Both operations commit together or both roll back
-        order = await order_repo.create(session, data)
-        await inventory_repo.decrement(session, data.product_id, data.quantity)
-    return OrderResponse.model_validate(order)
+async def place_order(factory, actor, data, orders, inventory):
+    async with factory.begin() as session:
+        grant = await require_order_grant(session, actor, data.tenant_id)
+        await inventory.reserve(session, grant, data.product_id, data.quantity)
+        order = await orders.create(session, grant, data)
+        await session.flush()
+        result = OrderResponse.model_validate(order)
+    return result
 ```
+
+Never convert a failed operation into a normal return inside a committing context. Map the exception after rollback. Test a late constraint failure and verify the client receives no success.
 
 ### flush() vs commit()
 
@@ -152,17 +144,21 @@ await session.refresh(obj)  # re-read from DB to get server defaults
 await session.commit()  # only call directly when managing transactions manually
 ```
 
-**Rule:** Repositories call `flush()` and `refresh()` after writes. They never call `commit()`. Transaction ownership belongs to an explicit unit of work or function-scoped get_db dependency; never commit after sending success.
+Use `flush()` when generated values or early constraint checks are needed. Refresh only fields that need reloading. Repositories never call `commit()`. Transaction ownership belongs to an explicit unit of work or function-scoped get_db dependency; never commit after sending success.
 
 ### Savepoints (nested transactions)
 
+Flush pending outer work before the savepoint. Only catch a classified recoverable failure outside its context. Propagate unrelated failures to the outer owner. [SQLAlchemy transaction lifecycle](https://docs.sqlalchemy.org/en/20/orm/session_transaction.html)
+
 ```python
-async with session.begin_nested() as savepoint:
-    try:
+try:
+    async with session.begin_nested():
         await risky_operation(session)
-    except SomeRecoverableError:
-        await savepoint.rollback()
-        await fallback_operation(session)
+        await session.flush()
+except SomeRecoverableError:
+    # Savepoint has exited. The outer transaction remains usable.
+    await fallback_operation(session)
+
 ```
 
 ---
@@ -198,7 +194,7 @@ uv run alembic upgrade head
 
 # 6. Downgrade if needed
 uv run alembic downgrade -1   # one step back
-uv run alembic downgrade base  # all the way back
+# Rehearse reversals only on disposable copies after checking data loss.
 ```
 
 ### Model import checklist for migrations/env.py
@@ -358,43 +354,19 @@ async def close_redis() -> None:
 
 Examples:
 ```
-user:550e8400-e29b-41d4-a716-446655440000:profile
-session:abc123def456
-rate_limit:192.168.1.1:/api/users
+test:public:catalog:v1
 ```
 
-Always namespace keys by domain — prevents collisions when multiple features share one Redis instance.
-
-### Common operations
+Use [scoped cache keys](caching.md) for private records and lists. Avoid raw identifiers, IP addresses and credentials in keys or logs. Store only a bounded public projection in this example.
 
 ```python
-redis = await get_redis()
-
-# String — set with TTL
-await redis.set("user:123:profile", json.dumps(user_data), ex=300)  # expires in 5 min
-
-# Get — returns str or None (decode_responses=True)
-raw = await redis.get("user:123:profile")
-data = json.loads(raw) if raw else None
-
-# Delete
-await redis.delete("user:123:profile")
-
-# Delete by pattern (use sparingly — O(N) scan)
-async for key in redis.scan_iter(match="user:123:*", count=100):
-    await redis.unlink(key)  # non-atomic best-effort cache cleanup, not security revocation
-
-# Atomic increment (rate limiting, counters)
-count = await redis.incr("rate_limit:192.168.1.1")
-await redis.expire("rate_limit:192.168.1.1", 60)  # reset every 60s
-
-# Check existence without fetching value
-exists = await redis.exists("session:abc123")
-
-# Hash (store multiple fields under one key)
-await redis.hset("user:123:prefs", mapping={"theme": "dark", "locale": "en"})
-prefs = await redis.hgetall("user:123:prefs")
+key = f"{settings.environment}:public:catalog:v1"
+await redis.set(key, public_catalog.model_dump_json(), ex=300)
+raw = await redis.get(key)
+catalog = CatalogResponse.model_validate_json(raw) if raw else None
 ```
+
+After a durable write, expire the affected generation. For limits requiring atomic increment and expiration use the project's tested rate limiter, not two independent network calls.
 
 ### JSON serialisation helper
 
@@ -420,43 +392,32 @@ async def cache_delete(redis: aioredis.Redis, key: str) -> None:
 
 ---
 
-## Part 6 — Health Check Endpoint
+## Part 6 — Health and readiness
+
+Use a cheap liveness endpoint with no external calls. Probe only critical dependencies for readiness. Give probes independent short deadlines. Use a dedicated connection so a failed probe never commits a request transaction. This example assumes Postgres is required and Redis is a disposable cache. Add a bounded identity-store check if serving requests requires it.
 
 ```python
-# app/main.py — inside create_app()
+import asyncio
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 @app.get("/health")
-async def health(
-    db: Annotated[AsyncSession, Depends(get_db, scope="function")],           # [PG]
-    redis: Annotated[aioredis.Redis, Depends(get_redis)],   # [REDIS]
-) -> dict:
-    import logging
-    logger = logging.getLogger(__name__)
-    checks: dict[str, str] = {"status": "ok"}
+async def live():
+    return {"status": "ok"}
 
-    # [PG]
+@app.get("/ready")
+async def ready():
     try:
-        await db.execute(text("SELECT 1"))
-        checks["database"] = "ok"
-    except Exception as e:
-        logger.error("Database health check failed", exc_info=e)
-        checks["database"] = "error"
-        checks["status"] = "degraded"
-
-    # [REDIS]
-    try:
-        await redis.ping()
-        checks["redis"] = "ok"
-    except Exception as e:
-        logger.error("Redis health check failed", exc_info=e)
-        checks["redis"] = "error"
-        checks["status"] = "degraded"
-
-    return checks
+        async with asyncio.timeout(2):
+            async with engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+    except (TimeoutError, OSError, SQLAlchemyError):
+        return JSONResponse({"status": "unavailable"}, status_code=503)
+    return JSONResponse({"status": "ok"})
 ```
 
----
+Expose detailed component failures only through protected telemetry. Test unavailable and recovering services.
 
 ## Part 7 — Lifespan wiring (complete)
 
@@ -544,16 +505,16 @@ DATABASE_URL = "postgresql+asyncpg://user:pass@localhost/db"
 
 - [ ] `[PG]` Engine created with `pool_pre_ping=True`, `expire_on_commit=False`
 - [ ] `[PG]` `get_db()` commits on success, rolls back on exception
-- [ ] `[PG]` Repositories call `flush()` + `refresh()`, never `commit()`
+- [ ] `[PG]` Only the selected owner commits. Flush or refresh when needed
 - [ ] `[PG]` All models imported in `migrations/env.py`
 - [ ] `[PG]` Migrations reviewed before applying
 - [ ] `[PG]` `alembic upgrade head` runs with no errors
 - [ ] `[MONGO]` All document models registered in `init_beanie()`
 - [ ] `[MONGO]` `connect_db` / `close_db` called in lifespan
-- [ ] `[REDIS]` Keys follow `{domain}:{id}:{field}` convention
+- [ ] `[REDIS]` Keys follow environment, visibility and version boundaries
 - [ ] `[REDIS]` All cached values have an explicit TTL
 - [ ] `[REDIS]` `decode_responses=True` set on client
-- [ ] `/health` returns `{"status": "ok"}` when DB and Redis are reachable
+- [ ] `/health` stays responsive and `/ready` fails if a required dependency is down
 - [ ] `engine.dispose()` called in lifespan shutdown `[PG]`
 - [ ] `uv run ruff check app/` and `uv run mypy app/` pass
 

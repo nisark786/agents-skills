@@ -16,7 +16,7 @@ Component
                           └── Backend API
 ```
 
-**Rule:** Components never call `apiClient` directly. They call feature API functions through TanStack Query hooks. This keeps components unaware of HTTP details.
+Use a typed service boundary. Server Components can use native fetch. Choose the following Axios and TanStack Query patterns only when their transport or interactive caching features are needed.
 
 ---
 
@@ -765,7 +765,7 @@ export async function generateMetadata({ params }: UserPageProps) {
 1. Use the same feature API functions as client-side — no duplicated fetch logic
 2. Use `notFound()` for 404s — renders the nearest `not-found.tsx`
 3. Re-throw non-404 errors — Next.js `error.tsx` catches them
-4. Never use `fetch` directly in page components — always go through the API layer
+4. Prefer a typed feature adapter when requests are shared or require credential handling
 5. Revalidation strategy goes in the API function, not the page
 
 ---
@@ -893,18 +893,9 @@ try {
 }
 ```
 
-### Never use mutation onSuccess for cache invalidation
-```tsx
-// WRONG — if mutation succeeds but invalidation throws, you're stuck
-onSuccess: () => {
-  queryClient.invalidateQueries({ queryKey: userKeys.lists() })
-}
+### Choose invalidation by consistency needs
 
-// RIGHT — always use onSettled so it runs regardless
-onSettled: () => {
-  queryClient.invalidateQueries({ queryKey: userKeys.lists() })
-}
-```
+Use `onSuccess` for a confirmed server change. Use `onSettled` after optimistic updates or an ambiguous network outcome that requires reconciliation. Return or await the invalidation promise if dependent UI must stay pending. A failed refresh is distinct from a failed write. Never replay a non-idempotent mutation just to refresh a view.
 
 ### Never bypass the API layer from a page component
 ```tsx
@@ -934,7 +925,7 @@ Before marking any API integration complete, verify:
 - [ ] Query keys use the factory pattern from `<name>.queries.ts`
 - [ ] `enabled` guard on queries that depend on a param that could be empty
 - [ ] `staleTime` explicitly set on every query
-- [ ] Mutations use `onSettled` for cache invalidation, not `onSuccess`
+- [ ] Mutations reconcile affected entries according to their outcome
 - [ ] Optimistic updates include rollback in `onError`
 - [ ] Mutations never retried (global config)
 - [ ] MSW handlers exist for every new endpoint

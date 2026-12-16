@@ -19,6 +19,9 @@ Prefer established protocols and maintained libraries; select controls by threat
 2. Apply least privilege, secure transport/session lifecycle, input validation, output encoding, egress restrictions and secrets management as applicable.
 3. Verify negative cases, dependency provenance, redaction and incident/recovery paths.
 
+## Application check
+Identify sensitive fields, lawful project purpose, retention and deletion paths. Trace exposure through backups, analytics and support tools. Verify redaction and authorization with synthetic fixtures, including failure logs.
+
 ## Mandatory rules
 Never expose secrets; enforce authorization and CSRF/XSS/SSRF protections where applicable; use Argon2id for new password hashes.
 

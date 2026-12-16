@@ -1,12 +1,14 @@
 # Server Actions
 
+> Ownership gate. When FastAPI owns a resource, use a request-scoped typed client for every read and write. Direct database snippets apply exclusively to Next-owned domains. Never duplicate policy, payment processing, search indexing or transactions in the UI. Server Actions must authenticate, validate, forward only approved fields and let the owning service authorize the operation. Client helpers below represent project-specific adapters.
+
 Next.js 16 · React 19.3 · TypeScript strict · Zod v4
 
 ---
 
-## The ActionResult pattern (mandatory)
+## A typed result for expected failures
 
-Every Server Action returns `ActionResult<T>` — never throws to the client.
+Use one project convention for expected validation and domain errors. Redirects and unexpected exceptions use framework control flow. Keep sensitive details server-side.
 
 ```ts
 // src/lib/action-result.ts
@@ -26,13 +28,13 @@ export function fail(
 }
 ```
 
-Rule: Every `'use server'` function returns `ActionResult<T>`. No exceptions.
+This is a UI result, separate from the FastAPI wire envelope. Validate responses and map only known error codes and allowed field names in the typed client.
 
 ---
 
 ## Part 1 — Basic mutation action
 
-The canonical structure — auth first, validate second, mutate third, invalidate fourth.
+The application supplies `requireServerSession` and `apiFor`. Each adapter uses trusted upstreams, request-scoped credentials and bounded timeouts. Its mutation returns a discriminated result with either `{ok: true, data}` or `{ok: false, reason: 'rejected' | 'unknown'}`. Reconcile unknown outcomes before retry. Unexpected faults propagate to a safe boundary. Never catch cache refresh errors as a failed write. Use a stable operation key across retries when duplicates have consequences.
 
 ```ts
 // features/products/actions/createProduct.ts
@@ -41,90 +43,72 @@ import { revalidateTag } from 'next/cache'
 import { z } from 'zod'
 import { ok, fail, type ActionResult } from '@/lib/action-result'
 import { requireServerSession } from '@/lib/auth'
+import { apiFor } from '@/lib/server-api'
 
 const schema = z.object({
-  name: z.string().min(1, { error: 'Name is required' }),
+  name: z.string().trim().min(1, { error: 'Name is required' }),
   price: z.coerce.number().positive({ error: 'Price must be positive' }),
 })
 
 export async function createProduct(
-  _prev: ActionResult,
+  _prev: ActionResult<{ id: string }> | null,
   formData: FormData
 ): Promise<ActionResult<{ id: string }>> {
   // 1. Auth — always first, before anything else
   const session = await requireServerSession()
 
   // 2. Validate
-  const parsed = schema.safeParse(Object.fromEntries(formData))
+  const parsed = schema.safeParse({ name: formData.get('name'), price: formData.get('price') })
   if (!parsed.success) {
-    return fail('Invalid input', parsed.error.flatten().fieldErrors)
+    return fail('Invalid input', z.flattenError(parsed.error).fieldErrors)
   }
 
-  // 3. Mutate
-  try {
-    const product = await db.product.create({
-      data: { ...parsed.data, createdBy: session.user.id },
-    })
-    // 4. Invalidate cache
-    revalidateTag('products', 'max')
-    return ok({ id: product.id })
-  } catch {
-    return fail('Failed to create product. Please try again.')
+  const result = await apiFor(session).createProduct(parsed.data)
+  if (!result.ok) {
+    return fail(result.reason === 'unknown'
+      ? 'Check the product list before retrying.'
+      : 'Product creation was declined.')
   }
+  // Public catalog consumers tolerate stale data. The form uses the returned ID.
+  revalidateTag('products', 'max')
+  return ok({ id: result.data.id })
 }
+
 ```
 
 ---
 
 ## Part 2 — useActionState (React 19)
 
-`useActionState` replaces `useFormState`. Use it for all form-bound actions.
+Use `useActionState` for actions that receive previous state and form data. Narrow the result before accessing field errors.
 
 ```tsx
 // features/products/components/CreateProductForm.tsx
 'use client'
 import { useActionState } from 'react'
 import { createProduct } from '../actions/createProduct'
-import type { ActionResult } from '@/lib/action-result'
-
-const initialState: ActionResult = { ok: false, message: '' }
+import { SubmitButton } from '@/components/ui/SubmitButton'
 
 export function CreateProductForm() {
-  const [state, action, isPending] = useActionState(createProduct, initialState)
-
+  const [state, action] = useActionState(createProduct, null)
+  const errors = state && !state.ok ? state.fieldErrors : undefined
   return (
     <form action={action}>
-      <div>
-        <label htmlFor="name">Name</label>
-        <input id="name" name="name" />
-        {state.fieldErrors?.name && (
-          <p role="alert" className="text-destructive text-sm">
-            {state.fieldErrors.name[0]}
-          </p>
-        )}
-      </div>
-
-      <div>
-        <label htmlFor="price">Price</label>
-        <input id="price" name="price" type="number" step="0.01" />
-        {state.fieldErrors?.price && (
-          <p role="alert" className="text-destructive text-sm">
-            {state.fieldErrors.price[0]}
-          </p>
-        )}
-      </div>
-
-      {!state.ok && state.message && (
-        <p role="alert" className="text-destructive text-sm">{state.message}</p>
-      )}
-
+      <label htmlFor="name">Name</label>
+      <input id="name" name="name" required aria-invalid={!!errors?.name}
+        aria-describedby={errors?.name ? 'name-error' : undefined} />
+      {errors?.name && <p id="name-error">{errors.name[0]}</p>}
+      <label htmlFor="price">Price</label>
+      <input id="price" name="price" type="number" min="0.01" step="0.01" required
+        aria-invalid={!!errors?.price} aria-describedby={errors?.price ? 'price-error' : undefined} />
+      {errors?.price && <p id="price-error">{errors.price[0]}</p>}
+      {state && !state.ok && <p role="alert">{state.message}</p>}
+      {state?.ok && <p role="status">Created product {state.data.id}</p>}
       <SubmitButton label="Create product" />
     </form>
   )
 }
 ```
-
----
 
 ## Part 3 — useFormStatus for submit button state
 
@@ -206,15 +190,15 @@ The parent must supply authoritative updated todos after successful mutation (e.
 ```ts
 // features/users/actions/uploadAvatar.ts
 'use server'
-import { revalidateTag } from 'next/cache'
 import { ok, fail, type ActionResult } from '@/lib/action-result'
 import { requireServerSession } from '@/lib/auth'
+import { apiFor } from '@/lib/server-api'
 
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 const MAX_SIZE = 5 * 1024 * 1024 // 5MB
 
 export async function uploadAvatar(
-  _prev: ActionResult,
+  _prev: ActionResult<{ url: string }> | null,
   formData: FormData
 ): Promise<ActionResult<{ url: string }>> {
   const session = await requireServerSession()
@@ -224,131 +208,66 @@ export async function uploadAvatar(
   if (file.size > MAX_SIZE) return fail('File must be under 5MB')
   if (!ALLOWED_TYPES.includes(file.type)) return fail('Must be JPEG, PNG or WebP')
 
-  try {
-    const buffer = Buffer.from(await file.arrayBuffer())
-    const url = await storage.upload(
-      `avatars/${session.user.id}`,
-      buffer,
-      file.type
-    )
-    await db.user.update({
-      where: { id: session.user.id },
-      data: { avatarUrl: url },
-    })
-    revalidateTag(`user-${session.user.id}`, 'max')
-    return ok({ url })
-  } catch {
-    return fail('Upload failed. Please try again.')
-  }
+  // The backend verifies actual bytes, size, ownership and storage policy.
+  const result = await apiFor(session).replaceMyAvatar(file)
+  if (!result.ok) return fail('Check your current avatar before retrying.')
+  // This example returns the new URL directly to the caller.
+  return ok({ url: result.data.url })
 }
 ```
 
-Form:
+Align the request limit at the proxy, Next.js and the backend. The 5 MB check assumes a compatible upload limit including multipart overhead. Prefer a verified direct upload flow for larger payloads.
 
 ```tsx
-<form action={uploadAvatar}>
-  <input type="file" name="avatar" accept="image/jpeg,image/png,image/webp" />
-  <SubmitButton label="Upload avatar" />
-</form>
-```
+// features/users/components/AvatarForm.tsx
+'use client'
+import { useActionState } from 'react'
+import { uploadAvatar } from '../actions/uploadAvatar'
+import { SubmitButton } from '@/components/ui/SubmitButton'
 
----
+export function AvatarForm() {
+  const [state, action] = useActionState(uploadAvatar, null)
+  return <form action={action}>
+    <label htmlFor="avatar">Avatar</label>
+    <input id="avatar" type="file" name="avatar" required accept="image/jpeg,image/png,image/webp" />
+    <SubmitButton label="Upload avatar" />
+    {state && !state.ok && <p role="alert">{state.message}</p>}
+    {state?.ok && <p role="status">Avatar updated</p>}
+  </form>
+}
+```
 
 ## Part 6 — Progressive enhancement
 
-Server Actions work without JavaScript. For forms that must work without JS, use the action directly:
-
-```tsx
-// Works without JS — submits as standard form POST
-<form action={createProduct}>
-  <input name="name" required />
-  <button type="submit">Create</button>
-</form>
-```
-
-For JS-enhanced forms, wrap with `useActionState` (Part 2). The form still submits without JS via the native action attribute — `useActionState` enhances it, does not replace it.
-
----
+A native form action receives one FormData argument and returns void or a promise of void. Bind a two-parameter state action through the dispatcher shown above. For a plain Server Component form use a dedicated one-parameter action with a redirect or a compatible stateful form. Verify pending, validation, successful submission and a disabled-JavaScript navigation in the target router.
 
 ## Part 7 — redirect() placement
 
 `redirect()` throws internally. It **must** be outside `try/catch`.
 
 ```ts
+// features/products/actions/openProduct.ts
 'use server'
 import { redirect } from 'next/navigation'
-import { revalidateTag } from 'next/cache'
+import { requireServerSession } from '@/lib/auth'
+import { z } from 'zod'
 
-export async function deleteAccount(): Promise<ActionResult> {
-  const session = await requireServerSession()
-  try {
-    await db.user.delete({ where: { id: session.user.id } })
-    revalidateTag(`user-${session.user.id}`, 'max')
-  } catch {
-    return fail('Failed to delete account. Please try again.')
-  }
-  redirect('/goodbye') // outside try/catch — redirect() throws internally
+export async function openProduct(formData: FormData): Promise<void> {
+  await requireServerSession()
+  const id = z.uuid().safeParse(formData.get('id'))
+  if (!id.success) redirect('/products')
+  redirect('/products/' + id.data)
 }
 ```
 
-**Wrong:**
-```ts
-try {
-  await doWork()
-  redirect('/success') // ❌ caught by catch — never redirects
-} catch (e) {
-  return fail('Error')
-}
-```
+The destination must authorize the product read independently. Never redirect to an unvalidated URL from a form.
 
----
+## Part 8 — Verification
 
-## Part 8 — Security rules
-
-1. **Auth check is ALWAYS first** — before validation, before anything
-2. **Validate all input with Zod** — never trust FormData directly
-3. **Return `fail()` for auth and not-found errors uniformly** — do not reveal whether a resource exists: use the same message for "not found" and "not authorized"
-4. **Never expose internal errors** — catch all db/service errors, return a generic `fail()` message
-5. **CSRF protection** — built into Next.js 16 Server Actions for same-origin form submissions. For cross-origin use, add `allowedOrigins` in `next.config.ts`
-
-```ts
-// next.config.ts
-const nextConfig: NextConfig = {
-  experimental: {
-    serverActions: { allowedOrigins: ['my-proxy.example.com'] },
-  },
-}
-```
-
----
-
-## Anti-patterns
-
-| Wrong | Right |
-|-------|-------|
-| `throw new Error(...)` in a Server Action | `return fail('...')` |
-| Auth check after validation | Auth check before everything |
-| `redirect()` inside `try/catch` | `redirect()` outside `try/catch` |
-| Mutating without invalidating | Always `revalidateTag` after every mutation |
-| `useFormState` | `useActionState` (renamed in React 19) |
-| Returning raw data without `ok`/`fail` | Always wrap in `ActionResult<T>` |
-| Leaking "not found" vs "forbidden" distinction | Same error message for both |
-| Trusting `formData.get('role')` from client | Derive role from session, never from input |
-
----
-
-## Checklist
-
-- [ ] Every action returns `ActionResult<T>`
-- [ ] Auth check is the first line of every action
-- [ ] All input validated with Zod `safeParse`
-- [ ] `revalidateTag('tag', 'max')` called after every mutation
-- [ ] `redirect()` is outside `try/catch`
-- [ ] File uploads validate MIME type and size before processing
-- [ ] No internal error messages (`e.message`) exposed to client
-- [ ] `useActionState` used (not `useFormState`)
-- [ ] `SubmitButton` is a separate child component (for `useFormStatus` to work)
-
+- For protected operations resolve the actor and authorize the resource server-side. Validate runtime inputs and writable fields. Ignore caller-supplied authority.
+- Check origin and CSRF assumptions through the actual proxy. Add only verified trusted origins when required. Enforce separate checks on cookie-authenticated API routes.
+- Verify denial, stale state, double submit, unknown outcomes and refresh failure after a successful commit. Never expose raw server errors.
+- Keep redirect outside catch blocks. Test keyboard feedback and accessible pending and success states.
 
 ## Mutation correctness gate
 

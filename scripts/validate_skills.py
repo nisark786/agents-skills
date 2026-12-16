@@ -26,7 +26,7 @@ def validate(root: Path) -> list[str]:
             errors.append(f"{path}: invalid name")
         if not desc.strip() or len(desc) > 1024:
             errors.append(f"{path}: invalid description")
-    for path in [root / "README.md", root / "AGENTS.md", *skills, *root.glob("docs/*.md"), *root.glob("evaluations/*.md")]:
+    for path in [root / "README.md", root / "AGENTS.md", *skills, *root.glob("docs/*.md"), *root.glob("evaluations/*.md"), *root.glob("frontend/*.md"), *root.glob("backend/*.md")]:
         if not path.is_file():
             errors.append(f"{path}: missing")
             continue

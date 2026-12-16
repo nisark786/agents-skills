@@ -5,7 +5,7 @@ A small FastAPI API and same-origin browser UI demonstrate a vertical feature, s
 From repository root (Python 3.12+ and Node 22+):
 
 ```sh
-python -m pip install -r examples/fullstack/requirements.txt
+python -m pip install --require-hashes -r examples/fullstack/requirements.lock
 python -m uvicorn examples.fullstack.app:app --host 127.0.0.1 --port 8000
 ```
 

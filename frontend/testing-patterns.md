@@ -163,6 +163,7 @@ describe("checkoutReducer", () => {
 
 ```tsx
 // src/features/users/validators.test.ts
+import { z } from "zod"
 import { describe, expect, it } from "vitest"
 
 import { createUserSchema } from "./validators"
@@ -180,13 +181,15 @@ describe("createUserSchema", () => {
   it("rejects name shorter than 2 characters", () => {
     const result = createUserSchema.safeParse({ name: "J", email: "j@example.com", role: "viewer" })
     expect(result.success).toBe(false)
-    expect(result.error?.flatten().fieldErrors.name).toContain("Name must be at least 2 characters")
+    if (result.success) throw new Error("Expected schema rejection")
+    expect(z.flattenError(result.error).fieldErrors.name).toContain("Name must be at least 2 characters")
   })
 
   it("rejects invalid email", () => {
     const result = createUserSchema.safeParse({ name: "Jane", email: "not-an-email", role: "viewer" })
     expect(result.success).toBe(false)
-    expect(result.error?.flatten().fieldErrors.email).toBeDefined()
+    if (result.success) throw new Error("Expected schema rejection")
+    expect(z.flattenError(result.error).fieldErrors.email).toBeDefined()
   })
 
   it("rejects invalid role", () => {

@@ -4,7 +4,9 @@ Prescriptive testing guide for FastAPI services. Run the **Intake** first — an
 
 ---
 
-## Intake — ask the user these questions before starting
+## Intake — inspect first
+
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — PostgreSQL?**
 > "Does this service use PostgreSQL?"
@@ -39,339 +41,129 @@ E2E         → full HTTP flow via AsyncClient
 
 ---
 
-## Step 1 — Install test dependencies
+## Step 1 — Choose a compatible test runner
 
-```bash
-uv add --dev pytest pytest-asyncio httpx factory-boy coverage
+Use the existing pytest async mode. For an asyncio-only project, pytest-asyncio auto mode and function-scoped fixtures are a simple starting point. For mixed async backends, use explicit markers and matching fixture decorators. Add pytest-cov when using --cov. The HTTP examples here assume compatible httpx and ASGITransport versions. Check the actual locked Starlette client and ASGI lifespan support.
 
-# [PG]
-uv add --dev pytest-asyncio anyio
+## Step 2 — Provision a disposable database [PG]
 
-# [EXT_API]
-uv add --dev respx
+Use an isolated CI service or disposable container with a role that has no access to any shared data. Inject TEST_DATABASE_URL explicitly. Never derive it by modifying an application URL. Before importing the app, point its configured database, queues, cache and outbound services at isolated substitutes. Run reviewed migrations using the isolated migration role. Fail if the expected database identity or role differs. Do not permit fallback to local developer settings.
 
-# [REDIS_MOCK]
-uv add --dev fakeredis
-```
+## Step 3 — Per-test transaction and request sessions [PG]
 
-Ensure `pyproject.toml` has:
-```toml
-[tool.pytest.ini_options]
-asyncio_mode = "auto"
-asyncio_default_fixture_loop_scope = "session"
-testpaths = ["tests"]
-```
-
-**Rule:** Never use `@pytest.mark.asyncio` on individual tests. Set `asyncio_mode = "auto"` once and all async tests run automatically.
-
----
-
-## Step 2 — Test database setup [PG]
-
-Create a dedicated test database before running tests:
-
-```bash
-# In your docker-compose.yml or locally:
-createdb test_mydb
-```
-
-Add to `.env.test`:
-```bash
-DATABASE_URL=postgresql+asyncpg://user:password@localhost:5432/test_mydb
-SECRET_KEY=test-secret-key-not-for-production
-```
-
----
-
-## Step 3 — conftest.py
+This local profile assumes a disposable loopback asyncpg service with a dedicated test role. Keep the host, role and database checks aligned with the provisioner. Use the actual get_db object imported by the app. This fixture supports sequential requests, including application-level commit and rollback. It cannot reproduce concurrent connections or failures deferred until a real commit.
 
 ```python
 # tests/conftest.py
-import asyncio
-import uuid
-from datetime import UTC, datetime
-from typing import AsyncGenerator
+import os
+import pytest
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+@pytest.fixture
+async def sessions():
+    url = make_url(os.environ["TEST_DATABASE_URL"])
+    if (url.drivername != "postgresql+asyncpg" or url.host != "127.0.0.1"
+            or url.database != "test_mydb" or url.username != "test_app" or url.query):
+        raise RuntimeError("Expected isolated test database")
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as conn:
+            outer = await conn.begin()
+            try:
+                actual = (await conn.execute(
+                    text("SELECT current_database(), current_user")
+                )).one()
+                if tuple(actual) != ("test_mydb", "test_app"):
+                    raise RuntimeError("Unexpected database identity")
+                yield async_sessionmaker(conn, expire_on_commit=False,
+                                         join_transaction_mode="create_savepoint")
+            finally:
+                if outer.is_active:
+                    await outer.rollback()
+    finally:
+        await engine.dispose()
+```
+
+Use a fresh session per request. This example assumes a function-scoped committing dependency and a project-supplied isolated_app fixture that constructs the application with isolated settings. ASGITransport alone does not run startup or shutdown. Where needed, wrap the client in the project's lifespan manager after installing overrides.
+
+```python
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import (
-    AsyncSession,
-    async_sessionmaker,
-    create_async_engine,
-)
+from app.core.database import get_db
 
-from app.core.config import settings
-from app.core.database import get_db  # [PG]
-from app.main import create_app
-from app.shared.base_model import Base  # [PG]
-
-# [PG]
-TEST_DB_URL = str(settings.database_url).replace("/mydb", "/test_mydb")
-
-
-# [PG] — Create tables once per test session, drop at end
-@pytest.fixture(scope="session")
-async def engine():
-    _engine = create_async_engine(TEST_DB_URL, echo=False)
-    async with _engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    yield _engine
-    async with _engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-    await _engine.dispose()
-
-
-# [PG] — Each test gets its own transaction, rolled back after
 @pytest.fixture
-async def db_session(engine) -> AsyncGenerator[AsyncSession, None]:
-    async with engine.connect() as conn:
-        await conn.begin_nested()
-        session_factory = async_sessionmaker(conn, expire_on_commit=False)
-        session = session_factory()
-        try:
-            yield session
-        finally:
-            await session.close()
-            await conn.rollback()
-
-
-# HTTP client with DB override
-@pytest.fixture
-async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
-    app = create_app()
-
-    # [PG] Override the DB dependency so the app uses the test transaction
+async def client(isolated_app, sessions):
     async def override_get_db():
-        yield db_session
+        async with sessions.begin() as db:
+            yield db
 
-    app.dependency_overrides[get_db] = override_get_db
-
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as ac:
-        yield ac
-
-    app.dependency_overrides.clear()
-
-
-# [REDIS_MOCK] Fake Redis that behaves like real Redis in-process
-@pytest.fixture
-def redis_mock():
-    import fakeredis.aioredis
-    return fakeredis.aioredis.FakeRedis(decode_responses=True)
-
-
-# [REDIS_REAL] Real Redis — requires Redis running on localhost
-@pytest.fixture
-async def redis_real():
-    import redis.asyncio as aioredis
-    r = aioredis.from_url("redis://localhost:6379/15", decode_responses=True)
-    yield r
-    await r.flushdb()
-    await r.aclose()
+    original = isolated_app.dependency_overrides.copy()
+    isolated_app.dependency_overrides[get_db] = override_get_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=isolated_app),
+                               base_url="http://test") as ac:
+            yield ac
+    finally:
+        isolated_app.dependency_overrides.clear()
+        isolated_app.dependency_overrides.update(original)
 ```
 
----
+For concurrency, deferred constraints, outbox visibility and revocation use a separate disposable database, actual commits and independent sessions. Verify results from a new connection. For Redis use a disposable instance or a unique per-run namespace. Clean up only keys created by this test. Use fakeredis only where its semantics match and verify critical behavior against Redis.
 
-## Step 4 — Factory pattern
+## Steps 4–6 — Factories, identity and service tests
 
-```python
-# tests/factories.py
-import uuid
-from datetime import UTC, datetime
+Build synthetic identities through a project factory. Seed an active subject, session, membership, tenant and scoped permissions using the test session factory. Commit the seed savepoint before the request. For the first-party JWT example issue `create_access_token(str(user.id), str(session.id))` with test-only settings. Use the real verification dependency for authentication tests. Independently exercise missing session, expired, revoked, disabled user and permission change.
 
-import factory
+Test pure transition rules without infrastructure. For repository behavior exercise real constraints. Verify a late failure rolls back **all** writes, including any outbox row. Trigger a duplicate on the intended constraint and a distinct unexpected integrity error. Only the former maps to the documented conflict.
 
-from app.core.security import hash_password  # [JWT]
-from app.features.users.model import User
+## Steps 7–8 — Directory integration and validation
 
-
-class UserFactory(factory.Factory):
-    class Meta:
-        model = User
-
-    id = factory.LazyFunction(uuid.uuid4)
-    email = factory.Sequence(lambda n: f"user{n}@example.com")
-    full_name = factory.Faker("name")
-    hashed_password = factory.LazyFunction(lambda: hash_password("password123"))
-    is_active = True
-    is_superuser = False
-    created_at = factory.LazyFunction(lambda: datetime.now(UTC))
-    updated_at = factory.LazyFunction(lambda: datetime.now(UTC))
-
-
-class SuperUserFactory(UserFactory):
-    is_superuser = True
-```
-
-**To persist to DB in a test:**
+Adapt these examples to the project's routes. The seeded directory has exactly two visible entries and one foreign entry. The editor and viewer fixtures contain real authenticated headers for the same tenant. The editor has update permission. The read-only viewer does not. The foreign_id fixture belongs to the other tenant.
 
 ```python
-async def test_something(db_session):
-    user = UserFactory.build()      # in-memory only, no DB
-    db_session.add(user)
-    await db_session.flush()        # write to DB within the test transaction
-    # test code...
-    # transaction rolls back automatically after test
-```
-
----
-
-## Step 5 — Auth helper
-
-```python
-# tests/helpers.py
-from app.core.security import create_access_token
-from app.features.users.model import User
-
-
-def auth_headers(user: User) -> dict[str, str]:
-    token = create_access_token(str(user.id))
-    return {"Authorization": f"Bearer {token}"}
-```
-
----
-
-## Step 6 — Unit tests: service layer
-
-Test business logic in isolation. No HTTP, no test client — call the service directly.
-
-```python
-# tests/features/users/test_service.py
 import pytest
 
-from app.features.users.repository import UserRepository
-from app.features.users.schema import UserCreate
-from app.features.users.service import UserService
-from app.shared.exceptions import ConflictError, NotFoundError
-from tests.factories import UserFactory
-
-
-async def test_create_user_succeeds(db_session):
-    repo = UserRepository(db_session)
-    service = UserService(repo)
-    data = UserCreate(email="a@b.com", password="pass123", full_name="Alice")
-
-    result = await service.create_user(data)
-
-    assert result.email == "a@b.com"
-    assert result.full_name == "Alice"
-
-
-async def test_create_user_raises_on_duplicate_email(db_session):
-    repo = UserRepository(db_session)
-    service = UserService(repo)
-    data = UserCreate(email="dupe@b.com", password="pass123", full_name="Alice")
-
-    await service.create_user(data)
-
-    with pytest.raises(ConflictError):
-        await service.create_user(data)
-
-
-async def test_get_user_raises_404_for_missing(db_session):
-    repo = UserRepository(db_session)
-    service = UserService(repo)
-
-    with pytest.raises(NotFoundError):
-        import uuid
-        await service.get_user(uuid.uuid4())
-```
-
----
-
-## Step 7 — Integration tests: router
-
-Test full HTTP flow. Use the `client` fixture — it wires FastAPI + real DB in a single transaction.
-
-```python
-# tests/features/users/test_router.py
-import pytest
-
-from tests.factories import UserFactory
-from tests.helpers import auth_headers
-
-
-async def test_create_user_returns_201(client):
-    response = await client.post("/users/", json={
-        "email": "new@test.com",
-        "password": "password123",
-        "full_name": "New User",
-    })
-
-    assert response.status_code == 201
-    data = response.json()
-    assert data["email"] == "new@test.com"
-    assert "hashed_password" not in data   # security: never leak
-
-
-async def test_list_users_requires_auth(client):
-    response = await client.get("/users/")
-    assert response.status_code == 401
-
-
-async def test_list_users_returns_paginated(client, db_session):
-    users = [UserFactory.build() for _ in range(5)]
-    for user in users:
-        db_session.add(user)
-    await db_session.flush()
-
-    user = users[0]
-    response = await client.get("/users/", headers=auth_headers(user))
-
+async def test_private_directory(client, editor, viewer, foreign_id):
+    path = "/api/v1/users/"
+    assert (await client.get(path)).status_code == 401
+    response = await client.get(path, headers=editor)
     assert response.status_code == 200
     data = response.json()
-    assert data["total"] >= 5
-    assert len(data["items"]) <= 20
+    assert data["total"] == 2
+    assert all(set(item) <= {"id", "full_name", "version"} for item in data["items"])
+    assert (await client.get(path + str(foreign_id), headers=editor)).status_code == 404
+    own = data["items"][0]
+    body = {"full_name": "New name", "expected_version": own["version"]}
+    target = path + str(own["id"])
+    assert (await client.patch(target, headers=viewer, json=body)).status_code == 403
+    assert (await client.patch(target, headers=editor, json=body)).status_code == 200
+    assert (await client.patch(target, headers=editor, json=body)).status_code == 409
 
-
-async def test_get_user_returns_404_for_missing(client, db_session):
-    user = UserFactory.build()
-    db_session.add(user)
-    await db_session.flush()
-
-    import uuid
-    response = await client.get(
-        f"/users/{uuid.uuid4()}",
-        headers=auth_headers(user),
-    )
-    assert response.status_code == 404
+@pytest.mark.parametrize("extra", [{"role": "admin"}, {"tenant_id": "foreign"},
+                                    {"full_name": " "}, {"expected_version": 0}])
+async def test_invalid_patch(client, editor, own_id, extra):
+    body = {"full_name": "New name", "expected_version": 1, **extra}
+    result = await client.patch(f"/api/v1/users/{own_id}", headers=editor, json=body)
+    assert result.status_code == 422
 ```
 
----
-
-## Step 8 — Parametrized validation tests
-
-```python
-import pytest
-
-
-@pytest.mark.parametrize("payload,expected_status", [
-    ({"email": "valid@example.com", "password": "pass123", "full_name": "X"}, 201),
-    ({"email": "not-an-email",       "password": "pass123", "full_name": "X"}, 422),
-    ({"email": "",                   "password": "pass123", "full_name": "X"}, 422),
-    ({"email": "a@b.com",            "password": "",        "full_name": "X"}, 422),
-    ({},                                                                        422),
-])
-async def test_create_user_validation(client, payload, expected_status):
-    response = await client.post("/users/", json=payload)
-    assert response.status_code == expected_status
-```
-
----
+Also verify denied requests leave rows, audit policy and cache visibility in the expected state. Test public registration separately only when enabled.
 
 ## Step 9 — Mocking external HTTP APIs [EXT_API]
 
 ```python
 # tests/features/notifications/test_email.py
 import httpx
+import pytest
 import respx
 
 from app.features.notifications.service import NotificationService
 
 
 @respx.mock
-async def test_send_welcome_email_calls_sendgrid(db_session):
+async def test_send_welcome_email_calls_sendgrid():
     mock_route = respx.post("https://api.sendgrid.com/v3/mail/send").mock(
         return_value=httpx.Response(202)
     )
@@ -384,38 +176,22 @@ async def test_send_welcome_email_calls_sendgrid(db_session):
 
 
 @respx.mock
-async def test_send_welcome_email_raises_on_provider_failure(db_session):
+async def test_send_welcome_email_raises_on_provider_failure():
     respx.post("https://api.sendgrid.com/v3/mail/send").mock(
         return_value=httpx.Response(500)
     )
 
     service = NotificationService()
 
-    with pytest.raises(Exception):
+    with pytest.raises(httpx.HTTPStatusError):  # or the documented domain error
         await service.send_welcome_email("user@example.com", "Alice")
 ```
 
 ---
 
-## Step 10 — Testing background tasks [ARQ / BG]
+## Step 10 — Worker tests
 
-Test ARQ jobs in isolation — call the job function directly without the queue:
-
-```python
-# tests/features/users/test_jobs.py
-from app.features.users.jobs import send_verification_email_job
-
-
-async def test_verification_email_job(db_session):
-    # Call job function directly — bypass the queue
-    await send_verification_email_job(
-        ctx={"db": db_session},
-        user_id=str(some_user_id),
-    )
-    # Assert side effects (email sent, DB updated, etc.)
-```
-
----
+Call the handler with a synthetic operation ID and session factory. Exercise duplicate delivery before and after acknowledgement, bounded retries, uncertain external outcomes and lease loss. Use a disposable broker for delivery semantics. A direct call cannot prove redelivery.
 
 ## Step 11 — Coverage and CI configuration
 
@@ -444,7 +220,7 @@ uv run pytest --cov=app --cov-fail-under=80
 
 | Wrong | Right |
 |-------|-------|
-| `@pytest.mark.asyncio` on every test | `asyncio_mode = "auto"` in pyproject.toml |
+| Async tests silently skipped | `asyncio_mode = "auto"` in pyproject.toml |
 | Mocking `AsyncSession` or `SQLAlchemy` | Use a real test DB, roll back per test |
 | Sharing DB state between tests | Rollback transaction after each test |
 | `scope="session"` on `db_session` | `scope="function"` — fresh transaction per test |
@@ -456,17 +232,17 @@ uv run pytest --cov=app --cov-fail-under=80
 
 ## Checklist
 
-- [ ] `asyncio_mode = "auto"` set in `pyproject.toml`
+- [ ] Async runner executes tests with the intended loop scope
 - [ ] `[PG]` Test DB separate from development DB
 - [ ] `[PG]` Each test rolls back via nested transaction — no test pollution
-- [ ] `[PG]` `Base.metadata.create_all` runs in session-scoped fixture
+- [ ] `[PG]` Reviewed migrations run in an isolated service
 - [ ] `app.dependency_overrides[get_db]` wired in `client` fixture
-- [ ] `UserFactory.build()` used for in-memory test data
+- [ ] Synthetic per-test records have deterministic visibility
 - [ ] Auth headers helper used for protected route tests
 - [ ] `hashed_password` asserted absent from all API responses
 - [ ] `[EXT_API]` All external HTTP calls mocked with `respx`
 - [ ] `[REDIS_MOCK]` Redis operations use `fakeredis` in unit/integration tests
-- [ ] Coverage ≥ 80% enforced in CI
+- [ ] Project coverage target enforced alongside critical behavior
 - [ ] `uv run pytest` — all tests pass
 
 ## High-risk verification gate

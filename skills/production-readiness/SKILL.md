@@ -19,6 +19,9 @@ Critical gate fails → block release; noncritical risk → document owner/accep
 2. Verify readiness, graceful drain, observability, capacity and recovery/rollback plan.
 3. Report release decision and evidence; request explicit authorization for deployment.
 
+## Application check
+Record immutable artifact, infrastructure/config diff, migration order, alert owner, rollout cohorts and abort thresholds. Verify rollback compatibility before traffic. Stop release on missing critical evidence. Distinguish a recommendation from permission to deploy.
+
 ## Mandatory rules
 Never certify production readiness solely from structural CI.
 

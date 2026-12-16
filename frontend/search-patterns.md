@@ -1,5 +1,7 @@
 # Search Patterns
 
+> Ownership gate. When FastAPI owns a resource, use a request-scoped typed client for every read and write. Direct database snippets apply exclusively to Next-owned domains. Never duplicate policy, payment processing, search indexing or transactions in the UI. Server Actions must authenticate, validate, forward only approved fields and let the owning service authorize the operation. Client helpers below represent project-specific adapters.
+
 Algolia-first search for Next.js 16 App Router. Debounced input, URL sync, faceted filtering, result highlighting.
 
 ## Stack decision
@@ -76,26 +78,7 @@ export async function removeFromIndex(productId: string) {
 }
 ```
 
-Wire into every mutation:
-
-```ts
-// features/products/actions/createProduct.ts
-export async function createProduct(formData: FormData): Promise<ActionResult> {
-  const product = await db.product.create({ data: ... })
-  await indexProduct(product.id) // keep index in sync
-  revalidateTag('products', 'max')
-  return ok({ id: product.id })
-}
-
-export async function deleteProduct(id: string): Promise<ActionResult> {
-  await db.product.delete({ where: { id } })
-  await removeFromIndex(id) // remove from index immediately
-  revalidateTag('products', 'max')
-  return ok(undefined)
-}
-```
-
----
+For FastAPI-owned products let the service write the change and a versioned outbox event atomically. The indexer consumes only committed events. Check the current tenant and visibility before publishing an allowlisted projection. Store tombstones or enforce version ordering so delayed updates cannot restore deleted records. Filter counts, facets, suggestions and hits under the same policy. Do not send privileged search credentials to the browser. Test stale grants, replays and index rebuilds. For Next-owned domains the same guarantees apply at their own transaction boundary.
 
 ## Part 3 — useDebounce hook
 
