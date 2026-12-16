@@ -5,7 +5,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class AgentWorkflowTests(unittest.TestCase):
     def test_all_skill_workflows(self):
         paths = list((ROOT / "skills").glob("*/SKILL.md"))
-        self.assertEqual(len(paths), 15)
+        self.assertEqual(len(paths), 18)
         for path in paths:
             text = path.read_text(encoding="utf-8")
             description = next(line for line in text.splitlines() if line.startswith("description: "))

@@ -19,6 +19,9 @@ Unit tests for local invariants; real integration for boundaries; E2E for critic
 2. Execute relevant existing and new checks; inspect failures, fix root causes and rerun.
 3. Report exact commands, results, coverage limitations and residual risk.
 
+## Application check
+For every changed invariant record acceptance case, independent oracle, command, observed result and limitation. Include one failure path per consequential boundary. Keep static, integration, browser and live agent evidence separate.
+
 ## Mandatory rules
 Never fabricate results; tests must exercise intended behavior, not merely implementation details.
 

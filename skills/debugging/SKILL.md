@@ -19,6 +19,9 @@ Reproducible → isolate minimal failing case; intermittent → instrument bound
 2. Identify root cause and implement minimal compatible fix.
 3. Add regression test and verify affected boundaries; document incident timeline if relevant.
 
+## Application check
+Record expected versus actual, smallest reproduction, environment, first failing boundary, hypothesis, disconfirming test, result and regression. Preserve a failing case before patching when feasible.
+
 ## Mandatory rules
 Protect sensitive data and preserve evidence; distinguish mitigation from root-cause fix.
 

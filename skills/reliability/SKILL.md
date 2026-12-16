@@ -19,6 +19,9 @@ Bounded synchronous work first; durable asynchronous processing for recoverable 
 2. Instrument relevant metrics/logs/traces with bounded cardinality and redaction.
 3. Set recovery/runbook, health checks and capacity budgets proportional to risk.
 
+## Application check
+For durable effects pair a transactional outbox with consumer deduplication in the same transaction as the local effect. Bound leases, retries and dead-letter recovery. For external calls use provider idempotency or reconciliation. Test crashes on both sides of acknowledgement and out-of-order events.
+
 ## Mandatory rules
 Protect durable effects against replay and partial failure; verify recovery rather than promise exactly once.
 

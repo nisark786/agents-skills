@@ -19,6 +19,9 @@ Small data → simple SQL/Python; measured analytical workloads → evaluate col
 2. Use deterministic keys, explicit unknown semantics, quarantine, deduplication and idempotent processing.
 3. Reconcile counts, relationships and conflicts; publish atomically after quality gates and support replay/backfill.
 
+## Application check
+Record source, capture time, license, schema version, content hash and transformation version. Stage before publication. Quarantine malformed or ambiguous identities. Reconcile accepted, rejected, duplicate and deleted counts with the source. Advance the watermark only after durable writes. Test late arrivals, replay, schema drift and index rebuild with a reversible alias switch. Test search facets, relevance and visibility against labeled cases.
+
 ## Mandatory rules
 Preserve evidence and history consistent with retention/privacy rules; never overwrite uncertain values silently.
 

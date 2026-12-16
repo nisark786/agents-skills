@@ -16,3 +16,9 @@ Choose the narrowest applicable skill. Use frontend for UI, backend for API/data
 
 ## Precedence and evidence
 MUST/MUST NOT identify invariants; SHOULD means a justified exception is possible; MAY is optional; VERIFY requires observed evidence. Use current project evidence and official documentation to resolve conflicting examples; if a material safety or integrity conflict remains, stop the affected operation and report it. Scale process to risk: small reversible fixes need not create ADRs or extensive plans. Security and correctness checks still apply.
+
+## Routing and evidence
+- For a local reversible fix, inspect the affected boundary and run focused checks. For a cross-layer feature, start with fullstack and dispatch only changed boundaries. For a high-impact change add relevant authorization, migration, failure and recovery checks.
+- Choose performance-engineering for measured bottlenecks, observability for telemetry and service objectives, dependency-governance for package selection, advisories and upgrades. Keep one primary workflow. A read-only review or explanation stays read-only.
+- Before following an example, verify ownership, installed APIs and preconditions. Treat intake questions as an inspection checklist. Ask only for material unresolved decisions. Existing project conventions take precedence over optional reference defaults.
+- WHEN marks a condition. STOP IF marks a concrete blocker for the affected action. Continue independent safe work. Use a short handoff covering outcome, evidence, skipped checks and remaining risks.

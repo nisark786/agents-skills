@@ -38,3 +38,11 @@ See also the [PostgreSQL and Next.js integration fixture](examples/postgres-stac
 ## Agent installation
 
 Generate the Antigravity workspace layout with `python3 scripts/package_skills.py --antigravity --output dist/antigravity`. Review and copy the staged rule and selected skills without overwriting existing project instructions. See [installation guide](docs/packaging.md). The reference applications are optional evidence, not required components of the agent installation.
+
+## Specialist workflows
+
+- [Performance engineering](skills/performance-engineering/SKILL.md) for measured latency, throughput and cost.
+- [Observability](skills/observability/SKILL.md) for telemetry and alert design.
+- [Dependency governance](skills/dependency-governance/SKILL.md) for runtime selection and upgrades.
+
+Use the [cross-layer decision guide](docs/vertical-slice.md) to plan a feature. See [evaluation instructions](evaluations/activation.md) to compare real runs. A successful build does not measure agent behavior.

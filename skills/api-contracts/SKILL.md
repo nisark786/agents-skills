@@ -19,6 +19,9 @@ Preserve existing wire format; use additive compatible changes when possible; ve
 2. Generate clients with compatible pinned tools; validate runtime input and responses where necessary.
 3. Review schema diff and real client/server requests.
 
+## Application check
+Diff normalized OpenAPI and generated client types in CI. Exercise an old client against the new server. Treat newly required inputs, removed fields and new closed-enum cases as compatibility decisions. Document deprecation windows and consumer migration evidence.
+
 ## Mandatory rules
 One authoritative contract; preserve relevant headers and cancellation; avoid leaking internal fields.
 

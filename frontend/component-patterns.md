@@ -1,7 +1,7 @@
 # Component Patterns Skill
 
 ## Purpose
-This skill defines how every React component in this codebase is written, structured, and composed. These are not suggestions — they are the rules every agent and developer follows. Consistent patterns eliminate decision fatigue, prevent bugs, and make components predictable to read, test, and extend.
+Apply the following composition patterns when they fit existing conventions. Preserve accessibility, server boundaries and public behavior. Introduce tiers only to solve real reuse or complexity.
 
 ---
 

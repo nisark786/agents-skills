@@ -70,9 +70,6 @@ Use a cache only when bounded staleness is acceptable. Resolve a current read gr
 import hashlib
 import json
 
-def session_key(session_id):
-    return f"{settings.environment}:session:{hashlib.sha256(session_id.encode()).hexdigest()}"
-
 def view_key(grant, generation, query):
     data = [grant.tenant_id.hex, grant.subject_id.hex, grant.policy_version,
             generation, query]
@@ -105,54 +102,9 @@ Increment the generation atomically in PostgreSQL for every affected collection,
 3. Fetch the scoped projection from the primary. Populate only that generation with a bounded TTL and jitter. A delayed old reader cannot repopulate a newer generation. Coalesce concurrent fills per scoped key.
 4. Test an old read overlapping a write, rollback before commit, duplicate outbox delivery, changed role, concurrent tenants and Redis outage. Never fall back to anonymous access on an identity-store failure.
 
-## Step 7 — Session storage
+## Step 7 — authoritative sessions
 
-```python
-# app/shared/sessions.py
-import json
-import uuid
-import redis.asyncio as aioredis
-from app.shared.cache_keys import session_key
-
-_SESSION_TTL = 60 * 60 * 24 * 7  # 7 days
-
-
-async def create_session(user_id: str, metadata: dict, redis: aioredis.Redis) -> str:
-    session_id = str(uuid.uuid4())
-    data = {"user_id": user_id, **metadata}
-    await redis.set(session_key(session_id), json.dumps(data), ex=_SESSION_TTL)
-    return session_id
-
-
-async def get_session(session_id: str, redis: aioredis.Redis) -> dict | None:
-    raw = await redis.get(session_key(session_id))
-    if raw is None:
-        return None
-    return json.loads(raw)
-
-
-async def refresh_session(session_id: str, redis: aioredis.Redis) -> bool:
-    """Reset TTL — call on each authenticated request."""
-    return bool(await redis.expire(session_key(session_id), _SESSION_TTL))
-
-
-async def delete_session(session_id: str, redis: aioredis.Redis) -> None:
-    """Call on logout."""
-    await redis.delete(session_key(session_id))
-
-
-async def rotate_session(
-    old_session_id: str,
-    user_id: str,
-    metadata: dict,
-    redis: aioredis.Redis,
-) -> str:
-    """Call on privilege escalation (e.g. MFA completion). Prevents session fixation."""
-    await delete_session(old_session_id, redis)
-    return await create_session(user_id, metadata, redis)
-```
-
----
+Use [the identity contract](authentication.md). A cache hit never grants a session. Bind server-generated opaque identifiers to verified subject, expiry, authorization version and revocation state. Keep token material and PII out of logs and key names. Isolate session storage from best-effort response caches. Rotate atomically on privilege changes, bound idle refresh by absolute expiry, and deny access on ambiguous state. Test two concurrent refreshes, logout and store failure.
 
 ## Step 8 — In-memory caching (no Redis)
 

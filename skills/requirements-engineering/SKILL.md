@@ -19,6 +19,9 @@ Known requirements → proceed; material unresolved risk → ask targeted questi
 2. Translate quality requirements to measurable targets and concrete acceptance examples.
 3. Trace criteria to tests and agree unresolved tradeoffs where necessary.
 
+## Application check
+Translate each ambiguous term into one concrete example, one counterexample and an observable acceptance criterion. Separate reversible implementation defaults from stakeholder decisions. Avoid asking for information already present in code or contracts.
+
 ## Mandatory rules
 Preserve user constraints and distinguish facts from assumptions.
 

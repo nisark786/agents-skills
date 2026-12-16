@@ -1,6 +1,6 @@
 # Data Tables
 
-TanStack Table v8 (headless) + TanStack Query v5 for server-side data. Never use a pre-styled table library.
+Use native accessible tables for straightforward displays. For complex tables consider TanStack Table v8 with an existing server data strategy. Preserve accessible project components.
 
 ## Stack decision
 

@@ -19,6 +19,9 @@ Default modular monolith; extract services only for measurable isolation, owners
 2. Write a concise ADR with tradeoffs, failure modes, cost, migration and reversal.
 3. Identify evidence needed to validate assumptions and revisit decisions.
 
+## Application check
+Model commands as actor, allowed transition, invariant, owner and recovery. Estimate peak load, headroom and cost per operation. Set a measurable revisit trigger. Preserve established boundaries until data justifies change.
+
 ## Mandatory rules
 Tie every infrastructure choice to requirements and operational capacity.
 

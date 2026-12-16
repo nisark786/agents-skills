@@ -16,7 +16,7 @@ Component
                           └── Backend API
 ```
 
-**Rule:** Components never call `apiClient` directly. They call feature API functions through TanStack Query hooks. This keeps components unaware of HTTP details.
+Use a typed service boundary. Server Components can use native fetch. Choose the following Axios and TanStack Query patterns only when their transport or interactive caching features are needed.
 
 ---
 
@@ -765,7 +765,7 @@ export async function generateMetadata({ params }: UserPageProps) {
 1. Use the same feature API functions as client-side — no duplicated fetch logic
 2. Use `notFound()` for 404s — renders the nearest `not-found.tsx`
 3. Re-throw non-404 errors — Next.js `error.tsx` catches them
-4. Never use `fetch` directly in page components — always go through the API layer
+4. Prefer a typed feature adapter when requests are shared or require credential handling
 5. Revalidation strategy goes in the API function, not the page
 
 ---

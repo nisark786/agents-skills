@@ -19,6 +19,9 @@ Confirmed defect → severity and location; hypothesis → label uncertainty and
 2. Check maintainability, accessibility, operational visibility and test adequacy proportional to risk.
 3. Return prioritized findings with file/line, impact, reproduction and actionable correction.
 
+## Application check
+Prioritize by demonstrated impact and likelihood. Block demonstrated data loss, isolation failures and incompatible critical paths. Separate unverified risks from defects. Compare the base behavior and identify the missing regression check.
+
 ## Mandatory rules
 Distinguish verified findings from hypotheses; report critical blockers explicitly.
 

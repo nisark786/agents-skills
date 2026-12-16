@@ -19,6 +19,9 @@ Additive compatible migration first; expand-contract for breaking changes; destr
 2. Plan mixed-version deployment, one migration runner and least-privilege role.
 3. Test fresh and representative upgrades, failure/resume and restoration.
 
+## Application check
+Capture baseline row counts and lock budget. Expand additively, deploy compatible readers, resume backfill by stable key and compare old and new values. Contract only after old writers drain. Stop on lock or lag threshold. Rehearse forward repair or restore on a disposable copy.
+
 ## Mandatory rules
 Protect data integrity and use explicit approval for irreversible changes.
 

@@ -31,6 +31,6 @@ class PackagingTests(unittest.TestCase):
             stage_antigravity(ROOT, output)
             rule = output / ".agents/rules/principal-engineering.md"
             self.assertTrue(rule.read_text().startswith("---\ntrigger: always_on\n---"))
-            self.assertEqual(len(list((output / ".agents/skills").glob("*/SKILL.md"))), 15)
+            self.assertEqual(len(list((output / ".agents/skills").glob("*/SKILL.md"))), 18)
             with self.assertRaises(FileExistsError):
                 stage_antigravity(ROOT, output)

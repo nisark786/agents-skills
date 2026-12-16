@@ -1,7 +1,7 @@
 # Forms & Validation Skill
 
 ## Purpose
-This skill defines how every form in this application is built, validated, and submitted. The stack is React Hook Form + Zod — always, without exception. Never use `useState` for form fields, never build custom validation logic, never use a different form library.
+Use React Hook Form and Zod for complex forms when compatible with the project. Prefer native controls for simple actions. The backend independently enforces business and identity policy.
 
 ---
 
@@ -61,11 +61,8 @@ export type CreateUserFormValues = z.infer<typeof createUserSchema>
 export const changePasswordSchema = z
   .object({
     currentPassword: z.string().min(1, "Current password is required"),
-    newPassword: z
-      .string()
-      .min(8, "Password must be at least 8 characters")
-      .regex(/[A-Z]/, "Must contain at least one uppercase letter")
-      .regex(/[0-9]/, "Must contain at least one number"),
+    // Mirror the configured identity policy. The server enforces it.
+    newPassword: z.string().min(1, "New password is required"),
     confirmPassword: z.string().min(1, "Confirm your password"),
   })
   .refine((data) => data.newPassword === data.confirmPassword, {
@@ -167,9 +164,9 @@ if (!result.success) {
   console.error(z.prettifyError(result.error))
 }
 
-// Zod Mini — 85% smaller bundle via tree-shakable API
+// Zod Mini — measure actual bundle savings before adopting
 // import { z } from 'zod/mini'
-// API is identical — only use when bundle size is a critical concern
+// The functional API differs. Check imports and schema compatibility.
 ```
 
 ---

@@ -19,6 +19,9 @@ Simple roles plus resource ownership first; ABAC/relationship policies when requ
 2. Enforce current permissions and field allowlists at server boundaries and scope all queries, exports, jobs, caches and subscriptions.
 3. Protect sensitive writes against concurrent revocation where needed; audit privileged operations.
 
+## Application check
+Trace each grant to the actual predicate on reads, counts, suggestions, bulk writes, exports, files, cache hits and jobs. Test two principals within a tenant and a foreign tenant. Verify stale sessions cannot retain access after revocation.
+
 ## Mandatory rules
 Treat caller IDs and tenant headers as untrusted selection hints; verify membership.
 
