@@ -4,9 +4,9 @@ Prescriptive scaffold for a production FastAPI backend. Run the **Intake** first
 
 ---
 
-## Intake — ask the user these questions before starting
+## Intake — inspect first
 
-Ask all 7 questions up front, record answers, then follow the steps below.
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — Service shape**
 > "Is this a monolith API (one codebase, many features), a microservice (single domain, small and focused), or a platform API (public-facing, versioned `/api/v1/`)?"
@@ -29,7 +29,7 @@ Ask all 7 questions up front, record answers, then follow the steps below.
 - JWT self-hosted (most common) → use `JWT` tags
 - JWT + Google/GitHub OAuth → use `JWT` + `OAUTH` tags
 - API key only (service-to-service) → use `APIKEY` tags
-- No auth (internal service) → skip all auth steps
+- Public data only → document anonymous access. Internal services still require a trust boundary.
 
 **Q4 — API versioning**
 > "Do you need `/api/v1/` versioned routing from day one?"
@@ -41,7 +41,7 @@ Ask all 7 questions up front, record answers, then follow the steps below.
 > "Do you need background task processing?"
 
 - Simple (fire-and-forget, no retries needed) → use `BG_SIMPLE` tags
-- Robust (retries, scheduling, Redis-backed) → use `BG_ARQ` tags
+- Existing ARQ installation only → use `BG_ARQ` tags
 - Heavy (existing Celery team) → use `BG_CELERY` tags
 - No → skip all `BG_*` tags
 
@@ -95,8 +95,8 @@ uv add authlib httpx
 
 # [APIKEY] API key auth — no extra deps needed
 
-# [BG_ARQ] ARQ task queue
-uv add arq
+# [BG_ARQ] Existing deployments only, retain reviewed lock
+uv sync --locked
 
 # [BG_CELERY] Celery
 uv add celery[redis] flower

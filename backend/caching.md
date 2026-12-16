@@ -4,7 +4,9 @@ Prescriptive Redis caching for FastAPI. Cache-aside pattern, typed invalidation,
 
 ---
 
-## Intake — ask before starting
+## Intake — inspect first
+
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — Redis available?**
 > "Is Redis in your stack?"
@@ -60,195 +62,48 @@ Call `close_redis()` in the lifespan shutdown block.
 
 ---
 
-## Step 2 — Key naming convention
+## Steps 2–6 — scoped reads, writes and invalidation
 
-**Rule:** All cache keys follow `{env}:{domain}:{identifier}[:{subkey}]`.
-
-```python
-# app/shared/cache_keys.py
-from app.core.config import settings
-
-
-def _prefix(domain: str) -> str:
-    return f"{settings.environment}:{domain}"
-
-
-def user_key(user_id: str) -> str:
-    return f"{_prefix('user')}:{user_id}"
-
-def user_list_key(page: int, page_size: int, **filters) -> str:
-    import hashlib, json
-    param_hash = hashlib.md5(
-        json.dumps({"page": page, "page_size": page_size, **filters}, sort_keys=True).encode()
-    ).hexdigest()[:8]
-    return f"{_prefix('user')}:list:{param_hash}"
-
-def session_key(session_id: str) -> str:
-    return f"{_prefix('session')}:{session_id}"
-```
-
-This prevents dev/staging/production keys colliding when sharing a Redis instance.
-
----
-
-## Step 3 — Cache-aside pattern (single resource)
+Use a cache only when bounded staleness is acceptable. Resolve a current read grant before looking up data. Derive the scope fingerprint on the server from verified tenant, principal, permissions version and representation. Never use a bearer token as a key. Include normalized filters, ordering and cursor in list keys.
 
 ```python
-# In service or dedicated cache layer:
-import structlog
-import redis.asyncio as aioredis
-from app.shared.cache_keys import user_key
-
-logger = structlog.get_logger()
-
-_USER_TTL = 300  # 5 minutes
-
-
-async def get_user_cached(
-    user_id: str,
-    db: AsyncSession,
-    redis: aioredis.Redis,
-) -> UserResponse:
-    key = user_key(user_id)
-
-    # 1. Check cache
-    cached = await redis.get(key)
-    if cached:
-        logger.debug("cache_hit", key=key)
-        return UserResponse.model_validate_json(cached)
-
-    # 2. Cache miss — fetch from DB
-    logger.debug("cache_miss", key=key)
-    user = await UserRepository(db).get_by_id(uuid.UUID(user_id))  # raises NotFoundError if missing
-    response = UserResponse.model_validate(user)
-
-    # 3. Store in cache
-    await redis.set(key, response.model_dump_json(), ex=_USER_TTL)
-    return response
-```
-
-**Rule:** Store Pydantic models as JSON (`model_dump_json()`). Never store with `pickle` — not portable, security risk.
-
----
-
-## Step 4 — Cache invalidation on write
-
-Delete the key after every successful write. Never update the cache on write (simpler consistency, avoids race conditions).
-
-```python
-async def update_user(
-    self,
-    user_id: str,
-    data: UserUpdate,
-    redis: aioredis.Redis,
-) -> UserResponse:
-    # 1. Write to DB first
-    user = await self._repo.get_by_id(uuid.UUID(user_id))
-    updated = await self._repo.update(user, **data.model_dump(exclude_none=True))
-
-    # 2. Invalidate cache — delete, never update
-    await redis.delete(user_key(user_id))
-
-    response = UserResponse.model_validate(updated)
-    return response
-
-
-async def delete_user(self, user_id: str, redis: aioredis.Redis) -> None:
-    user = await self._repo.get_by_id(uuid.UUID(user_id))
-    await self._repo.delete(user)
-    await redis.delete(user_key(user_id))
-    # Invalidate any list caches for this domain
-    await _invalidate_user_lists(redis)
-
-
-async def _invalidate_user_lists(redis: aioredis.Redis) -> None:
-    pattern = f"{settings.environment}:user:list:*"
-    async for key in redis.scan_iter(pattern):
-        await redis.delete(key)
-```
-
----
-
-## Step 5 — Cache decorator
-
-For computed/derived values that don't need fine-grained invalidation:
-
-```python
-# app/shared/cache.py
+import hashlib
 import json
-from collections.abc import Callable
-from functools import wraps
-from typing import Any
-import redis.asyncio as aioredis
-from app.core.database import get_redis
 
+def session_key(session_id):
+    return f"{settings.environment}:session:{hashlib.sha256(session_id.encode()).hexdigest()}"
 
-def cached(key_fn: Callable[..., str], ttl: int = 300):
-    """Decorator for async functions that return JSON-serialisable results."""
-    def decorator(func: Callable) -> Callable:
-        @wraps(func)
-        async def wrapper(*args: Any, **kwargs: Any) -> Any:
-            try:
-                redis: aioredis.Redis = await get_redis()
-                cache_key = key_fn(*args, **kwargs)
-                hit = await redis.get(cache_key)
-                if hit:
-                    return json.loads(hit)
-            except Exception:
-                return await func(*args, **kwargs)  # Redis down — fall through to source
-
-            result = await func(*args, **kwargs)
-            try:
-                # Pydantic models serialise via model_dump_json(); plain dicts/primitives use json.dumps()
-                serialised = result.model_dump_json() if hasattr(result, "model_dump_json") else json.dumps(result)
-                await redis.set(cache_key, serialised, ex=ttl)
-            except Exception:
-                pass  # Cache write failure is non-fatal
-            return result
-        return wrapper
-    return decorator
-
-
-# Usage:
-@cached(key_fn=lambda user_id: f"user_stats:{user_id}", ttl=120)
-async def get_user_stats(user_id: str) -> dict:
-    # expensive computation
-    ...
+def view_key(grant, generation, query):
+    data = [grant.tenant_id.hex, grant.subject_id.hex, grant.policy_version,
+            generation, query]
+    digest = hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return f"{settings.environment}:items:v1:{digest}"
 ```
 
----
+### Service-owned write example
 
-## Step 6 — List / paginated result caching
+The following collaborators are application ports. In a dependency-owned transaction perform only the inner work and let the outbox deliver after commit. Never start a nested transaction to mimic a commit.
 
 ```python
-_LIST_TTL = 60  # 1 minute — lists go stale faster
-
-
-async def list_users_cached(
-    page: int,
-    page_size: int,
-    db: AsyncSession,
-    redis: aioredis.Redis,
-) -> UserList:
-    key = user_list_key(page, page_size)
-    cached = await redis.get(key)
-    if cached:
-        return UserList.model_validate_json(cached)
-
-    users, total = await UserRepository(db).list(page, page_size)
-    result = UserList(
-        items=[UserResponse.model_validate(u) for u in users],
-        total=total,
-        page=page,
-        page_size=page_size,
-    )
-    await redis.set(key, result.model_dump_json(), ex=_LIST_TTL)
-    return result
+async def rename_item(factory, principal, tenant, item_id, expected, dto):
+    async with factory.begin() as db:
+        grant = await require_editor(db, principal, tenant, lock_membership=True)
+        changed = await rename(db, grant, item_id, expected, dto)
+        if changed is None:
+            raise NotFoundOrConflict()
+        generation = await bump_collection_generation(db, grant.tenant_id)
+        await append_invalidation(db, grant.tenant_id, item_id, generation)
+    return changed
 ```
 
-**Rule:** Invalidate all list keys for a domain whenever any resource in that domain is written (created, updated, deleted). Use `scan_iter` with a wildcard pattern.
+Increment the generation atomically in PostgreSQL for every affected collection, including changes to membership visibility. A publisher claims only committed events, expires old keys and retries idempotently by operation ID. For a simple disposable cache an explicit post-commit delete with bounded TTL may suffice. A failed delete cannot roll back a committed write.
 
----
+### Cache-aside read sequence
+
+1. Authorize on the primary. Read the current generation with the visibility scope. For strict read-your-writes use the primary directly.
+2. Lookup `view_key` with a short timeout. Validate cached JSON with the response DTO. Treat missing, corrupt or unavailable optional data as a miss.
+3. Fetch the scoped projection from the primary. Populate only that generation with a bounded TTL and jitter. A delayed old reader cannot repopulate a newer generation. Coalesce concurrent fills per scoped key.
+4. Test an old read overlapping a write, rollback before commit, duplicate outbox delivery, changed role, concurrent tenants and Redis outage. Never fall back to anonymous access on an identity-store failure.
 
 ## Step 7 — Session storage
 
@@ -372,41 +227,16 @@ async def get_me(response: Response, current_user: CurrentUser):
 
 ---
 
-## Anti-patterns
+## Avoid
 
-```python
-# WRONG — caching sensitive per-user data under a shared key
-await redis.set("users", json.dumps(all_users), ex=300)  # any request reads any user's data
-
-# WRONG — pickle serialisation
-import pickle
-await redis.set(key, pickle.dumps(obj))  # not portable, RCE risk on untrusted data
-
-# WRONG — updating cache on write (race condition)
-user = await repo.update(user, ...)
-await redis.set(user_key(user.id), user_response.model_dump_json())
-# Between the DB write and cache write, another request can read stale data
-# DELETE instead — let next read repopulate
-
-# WRONG — no TTL
-await redis.set(key, value)  # grows forever, stale forever
-
-# WRONG — very long TTL with no invalidation
-await redis.set(key, value, ex=60*60*24*30)  # 30-day cache, never invalidated on write
-
-# RIGHT — delete on write, TTL as a safety net
-await redis.delete(user_key(user_id))  # immediate invalidation
-# TTL on the read-population is just a safety net for missed invalidations
-```
-
----
+Never deserialize pickle from cache, log session IDs or share private results through an unscoped decorator.
 
 ## Checklist
 
 - [ ] All cache keys use `{env}:{domain}:{id}` prefix — no dev/prod collisions
 - [ ] Cache stores Pydantic models as JSON — no pickle
 - [ ] Every cached resource has an explicit TTL — no unbounded keys
-- [ ] Single resources invalidated (deleted) on update and delete
+- [ ] Single resources invalidated after commit by generation or deletion
 - [ ] List caches invalidated on any write to that domain
 - [ ] Authenticated endpoint responses have `Cache-Control: no-store`
 - [ ] Session rotation on privilege escalation (login, MFA)

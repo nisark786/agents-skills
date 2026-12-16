@@ -1,7 +1,7 @@
 # Frontend React Project Setup Skill
 
 ## Purpose
-This skill sets up a production-grade React frontend project from zero to fully configured. Follow every step in order. Do not skip steps. Each step has a verification checkpoint — confirm it passes before moving to the next.
+Use only applicable steps after inspecting existing tooling. For a new feature start with the smallest compatible setup. Verify each chosen step. Avoid installing tools solely to satisfy an example.
 
 ## Stack defaults — verify project requirements
 - **Framework**: Next.js 16 (App Router)
@@ -25,17 +25,11 @@ Inspect existing project requirements first; ask only unresolved consequential q
 2. **Deployment target** — Vercel / Docker / static CDN?
 3. **Auth required?** — yes → select one identity authority; no → skip
 4. **API type** — REST, GraphQL, or tRPC?
-5. **Is this a monorepo?** — yes → use Turborepo; no → proceed below
+5. **Is this a monorepo?** — yes → inspect the existing workspace manager; no → proceed below
 
 **Environment requirement:** select a maintained Node LTS compatible with the complete locked dependency matrix; verify with `node -v` and package engines/peer dependencies.
 
-If any answer is unknown, use these defaults:
-- Deployment: Vercel
-- Auth: no
-- API: REST
-- Monorepo: no
-
----
+For unresolved identity or deployment decisions keep protected routes closed. Document assumptions and resolve consequential unknowns before deployment.
 
 ## Step 1 — Scaffold the Project
 
@@ -262,36 +256,24 @@ export default {
 }
 ```
 
-**Checkpoint:** Make a test commit — it must run lint-staged and pass. A commit message like `bad commit` must be rejected; `feat: add setup` must pass.
+**Checkpoint:** In a disposable fixture only, make a test commit — it must run lint-staged and pass. A commit message like `bad commit` must be rejected; `feat: add setup` must pass.
 
 ---
 
-## Step 6 — Install Core Dependencies
+## Step 6 — Select dependencies by need
 
-```bash
-pnpm add \
-  zustand \
-  @tanstack/react-query \
-  @tanstack/react-query-devtools \
-  react-hook-form \
-  @hookform/resolvers \
-  zod \
-  axios \
-  clsx \
-  tailwind-merge \
-  class-variance-authority \
-  lucide-react \
-  next-themes
-```
+| Evidence | Choice |
+|---|---|
+| Local interaction or shareable filters | React state or URL parameters |
+| Shared mutable client state across independent components | Consider a scoped Zustand v5 store |
+| Server-rendered data | Server Components with fetch or the existing typed client |
+| Interactive polling, invalidation or optimistic data | Consider TanStack Query v5 |
+| Simple forms | Native forms and Actions |
+| Complex field arrays, nested validation | React Hook Form, matching resolvers and Zod v4 |
+| Existing interceptors or specialized transport needs | Retain compatible Axios, otherwise prefer fetch |
+| Design tokens and UI primitives | Use existing tooling before adding component libraries |
 
-Key version requirements (Dec 2026):
-- `zustand` → v5 (`import { create } from 'zustand'` — named export, no default)
-- `zod` → v4 (error messages use `{ error: "..." }` not `{ message: "..." }`)
-- TypeScript: use the supported compiler selected by the project lockfile and framework peer range. Do not force a major upgrade. For a new scaffold inspect `pnpm view typescript version` and framework support before pinning.
-
-**Checkpoint:** `pnpm tsc --noEmit` still passes.
-
----
+Install only selected packages with the project package manager. Check peer ranges, lock resolution, production bundle impact and a clean typecheck. The providers, shadcn, hooks, test tools and folder tree below apply only when selected.
 
 ## Step 7 — Install and Configure shadcn/ui
 
@@ -357,14 +339,14 @@ Create `src/config/env.ts` for validated environment variables:
 import { z } from "zod"
 
 const envSchema = z.object({
-  NEXT_PUBLIC_API_URL: z.string().url(),
+  NEXT_PUBLIC_API_URL: z.url(),
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
 })
 
 const parsed = envSchema.safeParse(process.env)
 
 if (!parsed.success) {
-  console.error("Invalid environment variables:", parsed.error.flatten().fieldErrors)
+  console.error("Invalid environment variables:", z.flattenError(parsed.error).fieldErrors)
   throw new Error("Invalid environment variables — check .env.local")
 }
 
@@ -606,34 +588,9 @@ src/
 
 ---
 
-## Feature Scaffold (use this every time you add a feature)
+## Feature boundaries
 
-When adding a new feature (e.g., `auth`, `dashboard`, `products`), always create this structure:
-
-```
-src/features/<feature-name>/
-├── components/      ← UI components specific to this feature
-├── hooks/           ← hooks specific to this feature (e.g., useAuth)
-├── api/             ← API call functions for this feature
-├── store/           ← Zustand slice for this feature (if needed)
-├── types.ts         ← TypeScript types for this feature
-└── index.ts         ← public exports only — never import internals from outside
-```
-
-Rule: **other features and pages import only from `index.ts`** — never from internal paths.
-
----
-
-## Common Mistakes to Avoid
-
-1. **Never import from `src/components/ui/` in feature files** — always compose through `src/components/shared/` or the feature's own `components/`
-2. **Never put business logic in page files** — pages orchestrate, features contain logic
-3. **Never use `any`** — use `unknown` and narrow the type
-4. **Never commit `.env.local`** — only `.env.example`
-5. **Never skip the `index.ts` barrel** in a feature — it enforces the public API boundary
-6. **Never mix Tailwind classes with inline styles** — pick one
-7. **Never import a feature from another feature** — shared logic goes to `src/lib/` or `src/hooks/`
-
+Create only used modules. Follow existing public entry points. Keep server-only modules out of browser barrels and avoid cycles. Reuse primitives directly when appropriate. Extract shared components after the abstraction is clear. Keep domain rules in the owning service, narrow unknown input and never commit secrets.
 
 ## Version compatibility gate
 

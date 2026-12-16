@@ -1,23 +1,18 @@
 # Data Fetching Patterns
 
+> Ownership gate. When FastAPI owns a resource, use a request-scoped typed client for every read and write. Direct database snippets apply exclusively to Next-owned domains. Never duplicate policy, payment processing, search indexing or transactions in the UI. Server Actions must authenticate, validate, forward only approved fields and let the owning service authorize the operation. Client helpers below represent project-specific adapters.
+
 Next.js 16 App Router · React 19.3 · TanStack Query v5 · TypeScript strict
 
 ---
 
 ## Pre-fetch checklist
 
-Answer these 4 questions before writing any fetch:
-
-1. Does this data change per-user? → **no**: cache it · **yes**: dynamic (no `'use cache'`)
-2. Does this data change per-request? → **no**: use `'use cache'` · **yes**: skip cache
-3. Is this fetched in multiple places? → **yes**: lift to a shared async function
-4. Is this blocking render? → **yes**: stream it with `<Suspense>`
-
----
+Check installed Next.js and `cacheComponents: true` before using this model. With Cache Components disabled use the existing request or fetch caching model. Keep private data uncached by default. Classify public data by tolerated staleness. Deduplicate repeated requests and stream independent slow boundaries.
 
 ## Part 1 — The `'use cache'` directive (Next.js 16)
 
-The primary caching primitive. Add `'use cache'` at the top of any async Server Component or async function that fetches stable data. Pair with `cacheTag()` for targeted invalidation and `cacheLife()` for expiry.
+For public, stale-tolerant data add `'use cache'` at the top of any async Server Component or async function that fetches stable data. Pair with `cacheTag()` for targeted invalidation and `cacheLife()` for expiry.
 
 ```ts
 // features/products/api/getProducts.ts
@@ -39,23 +34,12 @@ Invalidate from a Server Action:
 import { revalidateTag } from 'next/cache'
 
 export async function createProduct(data: FormData) {
-  await db.product.create(...)
+  await apiFor(await requireServerSession()).createProduct(parseProduct(data))
   revalidateTag('products', 'max') // second arg required in Next.js 16
 }
 ```
 
-`cacheLife` built-in profiles:
-
-| Profile | Duration |
-|---------|----------|
-| `'seconds'` | 1 second |
-| `'minutes'` | 1 minute |
-| `'hours'` | 1 hour |
-| `'days'` | 1 day |
-| `'weeks'` | 1 week |
-| `'max'` | 1 year |
-
----
+A `cacheLife` profile has three independent values. For example the built-in hours profile has 5 minutes of client stale time, 1 hour to server revalidation and 1 day to expiration. Inspect configuration overrides and [current profiles](https://nextjs.org/docs/app/api-reference/functions/cacheLife). Use updateTag in a Server Action for immediate visibility and revalidateTag with max only for stale-tolerant consumers.
 
 ## Part 2 — Server Component data fetching patterns
 
@@ -221,7 +205,7 @@ export function useOrderStatus(orderId: string) {
 
 | Data type | Strategy | Implementation |
 |-----------|----------|----------------|
-| Static reference data (countries, categories) | Cache indefinitely | `cacheLife('weeks')` |
+| Static reference data (countries, categories) | Bounded long-lived cache | `cacheLife('weeks')` |
 | Product catalog | Cache with tag | `cacheTag('products')` + `revalidateTag('products', 'max')` on mutation |
 | Private user profile | Request-local by default | Authenticate and authorize before fetching; no shared cache of private data unless isolation is proven |
 | User-specific data | Per-request dynamic | No `'use cache'`, read from session |
@@ -265,7 +249,7 @@ import { lang } from 'next/root-params'
 
 export async function getLocalizedProducts() {
   const { lang: locale } = await lang()
-  return db.product.findMany({ where: { locale } })
+  return publicApi.listPublishedProducts({ locale })
 }
 ```
 

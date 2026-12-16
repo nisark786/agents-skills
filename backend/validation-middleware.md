@@ -4,7 +4,9 @@ Prescriptive middleware stack for FastAPI. Covers CORS, security headers, rate l
 
 ---
 
-## Intake — ask before starting
+## Intake — inspect first
+
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — API visibility**
 > "Is this a public API (called from browsers/mobile) or an internal service (called only by other services)?"

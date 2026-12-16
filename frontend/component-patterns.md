@@ -606,65 +606,40 @@ describe("UserCard", () => {
 
 ---
 
-## Pattern 10 — forwardRef Components
+## Pattern 10 — refs on React 19+
 
-Any component that wraps a native HTML element that callers might need to ref must use `forwardRef`.
+Use the ref prop for function components. Retain forwardRef only for an older React peer range or an interoperability constraint. Verify focus from a parent and accessible error association.
 
 ```tsx
-import { forwardRef } from "react"
+import { useId, type ComponentPropsWithRef } from "react"
 
-import { cn } from "@/lib/utils"
-
-interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {
-  label?: string
+type TextareaProps = ComponentPropsWithRef<"textarea"> & {
+  label: string
   error?: string
 }
 
-const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
-  ({ label, error, className, id, ...props }, ref) => {
-    const textareaId = id ?? label?.toLowerCase().replace(/\s+/g, "-")
-
-    return (
-      <div className="flex flex-col gap-1.5">
-        {label && (
-          <label className="text-sm font-medium" htmlFor={textareaId}>
-            {label}
-          </label>
-        )}
-        <textarea
-          ref={ref}
-          aria-invalid={!!error}
-          className={cn(
-            "flex min-h-20 w-full rounded-md border border-input bg-background px-3 py-2 text-sm",
-            "placeholder:text-muted-foreground",
-            "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-            "disabled:cursor-not-allowed disabled:opacity-50",
-            error && "border-destructive",
-            className,
-          )}
-          id={textareaId}
-          {...props}
-        />
-        {error && <p className="text-xs text-destructive">{error}</p>}
-      </div>
-    )
-  },
-)
-
-Textarea.displayName = "Textarea"
-
-export { Textarea }
+export function Textarea({ label, error, id, ref, ...props }: TextareaProps) {
+  const fallback = useId()
+  const field = id ?? fallback
+  const hint = [props["aria-describedby"], error && field + "-error"].filter(Boolean).join(" ")
+  return (
+    <div>
+      <label htmlFor={field}>{label}</label>
+      <textarea {...props} id={field} ref={ref} aria-invalid={error ? true : props["aria-invalid"]}
+        aria-describedby={hint || undefined} />
+      {error && <p id={field + "-error"}>{error}</p>}
+    </div>
+  )
+}
 ```
 
-**Rule:** Always set `displayName` on `forwardRef` components — React DevTools and error messages depend on it.
-
----
+[React ref migration](https://react.dev/reference/react/forwardRef)
 
 ## React 19 Patterns
 
 ### useEffectEvent()
 
-Stable in React 19.3. Extracts non-reactive logic from effects — the event handler always sees the latest values without being a dependency.
+Available since React 19.2. Extracts non-reactive logic from effects — the event handler always sees the latest values without being a dependency.
 
 ```ts
 import { useEffectEvent } from 'react'
@@ -686,7 +661,7 @@ Use `useEffectEvent` to separate reactive triggers (things the effect watches) f
 
 ### `<Activity>` Component
 
-Stable in React 19.3. Keeps hidden content mounted with `display: none` while preserving state. Better than conditional rendering for tab-like UIs where you need to maintain scroll position, form state, or avoid remounting expensive trees.
+Available since React 19.2. Keeps hidden content mounted with `display: none` while preserving state. Better than conditional rendering for tab-like UIs where you need to maintain scroll position, form state, or avoid remounting expensive trees.
 
 ```tsx
 import { Activity } from 'react'
@@ -856,4 +831,4 @@ Before marking a component complete, verify every item:
 - [ ] Test file exists with at minimum: renders correctly, handles primary interaction, handles error state
 - [ ] No index used as `key`
 - [ ] No logic in JSX (extracted to variable above return)
-- [ ] `forwardRef` used if wrapping a native element
+- [ ] Ref reaches the intended node on the supported React version

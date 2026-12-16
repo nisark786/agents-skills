@@ -7,15 +7,15 @@
     "generate": "openapi-typescript ../openapi.json -o app/api-types.ts"
   },
   "dependencies": {
-    "next": "16.0.10",
-    "react": "19.2.3",
-    "react-dom": "19.2.3"
+    "next": "16.5.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "typescript": "5.9.3",
     "@types/node": "22.19.1",
     "@types/react": "19.2.7",
     "@types/react-dom": "19.2.3",
-    "openapi-typescript": "7.10.1"
+    "openapi-typescript": "7.10.1",
+    "typescript": "5.9.3"
   }
 }

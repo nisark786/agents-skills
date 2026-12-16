@@ -4,7 +4,9 @@ Async database configuration for SQLAlchemy 2.0 (PostgreSQL), Beanie/PyMongo Asy
 
 ---
 
-## Intake — ask before starting
+## Intake — inspect first
+
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — Database engine**
 > "Which database(s) does this service use?"

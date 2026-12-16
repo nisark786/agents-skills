@@ -4,7 +4,9 @@ Prescriptive patterns for routing, response models, status codes, and OpenAPI do
 
 ---
 
-## Intake — ask before starting
+## Intake — inspect first
+
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — API versioning?**
 > "Do you need `/api/v1/` versioned routing from the start?"

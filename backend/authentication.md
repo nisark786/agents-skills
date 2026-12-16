@@ -4,7 +4,9 @@ Prescriptive auth patterns for FastAPI. Run the Intake, then follow only the tag
 
 ---
 
-## Intake — ask before starting
+## Intake — inspect first
+
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — Auth type?**
 > "What authentication does this service need?"

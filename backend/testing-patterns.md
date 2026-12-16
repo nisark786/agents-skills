@@ -4,7 +4,9 @@ Prescriptive testing guide for FastAPI services. Run the **Intake** first — an
 
 ---
 
-## Intake — ask the user these questions before starting
+## Intake — inspect first
+
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — PostgreSQL?**
 > "Does this service use PostgreSQL?"

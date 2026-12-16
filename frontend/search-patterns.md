@@ -1,5 +1,7 @@
 # Search Patterns
 
+> Ownership gate. When FastAPI owns a resource, use a request-scoped typed client for every read and write. Direct database snippets apply exclusively to Next-owned domains. Never duplicate policy, payment processing, search indexing or transactions in the UI. Server Actions must authenticate, validate, forward only approved fields and let the owning service authorize the operation. Client helpers below represent project-specific adapters.
+
 Algolia-first search for Next.js 16 App Router. Debounced input, URL sync, faceted filtering, result highlighting.
 
 ## Stack decision

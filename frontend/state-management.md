@@ -627,7 +627,7 @@ import { useCreateUser } from "@/features/users/api/mutations"
 // Schema defined outside the component — reusable and testable
 const createUserSchema = z.object({
   name: z.string().min(2, "Name must be at least 2 characters").max(50),
-  email: z.string().email("Invalid email address"),
+  email: z.email("Invalid email address"),
   role: z.enum(["admin", "editor", "viewer"], {
     error: "Role is required",
   }),

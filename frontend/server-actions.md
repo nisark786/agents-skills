@@ -1,5 +1,7 @@
 # Server Actions
 
+> Ownership gate. When FastAPI owns a resource, use a request-scoped typed client for every read and write. Direct database snippets apply exclusively to Next-owned domains. Never duplicate policy, payment processing, search indexing or transactions in the UI. Server Actions must authenticate, validate, forward only approved fields and let the owning service authorize the operation. Client helpers below represent project-specific adapters.
+
 Next.js 16 · React 19.3 · TypeScript strict · Zod v4
 
 ---
@@ -57,14 +59,13 @@ export async function createProduct(
   // 2. Validate
   const parsed = schema.safeParse(Object.fromEntries(formData))
   if (!parsed.success) {
-    return fail('Invalid input', parsed.error.flatten().fieldErrors)
+    return fail('Invalid input', z.flattenError(parsed.error).fieldErrors)
   }
 
   // 3. Mutate
   try {
-    const product = await db.product.create({
-      data: { ...parsed.data, createdBy: session.user.id },
-    })
+    const product = await apiFor(session).createProduct(parsed.data)
+
     // 4. Invalidate cache
     revalidateTag('products', 'max')
     return ok({ id: product.id })
@@ -225,16 +226,9 @@ export async function uploadAvatar(
   if (!ALLOWED_TYPES.includes(file.type)) return fail('Must be JPEG, PNG or WebP')
 
   try {
-    const buffer = Buffer.from(await file.arrayBuffer())
-    const url = await storage.upload(
-      `avatars/${session.user.id}`,
-      buffer,
-      file.type
-    )
-    await db.user.update({
-      where: { id: session.user.id },
-      data: { avatarUrl: url },
-    })
+    // Backend verifies actual bytes, size, ownership and storage policy.
+    const { url } = await apiFor(session).replaceMyAvatar(file)
+
     revalidateTag(`user-${session.user.id}`, 'max')
     return ok({ url })
   } catch {
@@ -282,7 +276,7 @@ import { revalidateTag } from 'next/cache'
 export async function deleteAccount(): Promise<ActionResult> {
   const session = await requireServerSession()
   try {
-    await db.user.delete({ where: { id: session.user.id } })
+    await apiFor(session).deleteSelf()
     revalidateTag(`user-${session.user.id}`, 'max')
   } catch {
     return fail('Failed to delete account. Please try again.')

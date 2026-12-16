@@ -4,7 +4,9 @@ Prescriptive patterns for FastAPI `Depends()`. Every dependency in this project 
 
 ---
 
-## Intake — ask the user before starting
+## Intake — inspect first
+
+Resolve the following from project evidence. Ask only about consequential gaps. Skip irrelevant branches.
 
 **Q1 — Database in use?**
 > "Are you using PostgreSQL (SQLAlchemy async), MongoDB (Beanie), or no database?"

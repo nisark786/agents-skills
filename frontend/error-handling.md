@@ -626,7 +626,7 @@ export async function createUserAction(
   })
 
   if (!result.success) {
-    return fail("Validation failed", result.error.flatten().fieldErrors)
+    return fail("Validation failed", z.flattenError(result.error).fieldErrors)
   }
 
   // 3. Execute
