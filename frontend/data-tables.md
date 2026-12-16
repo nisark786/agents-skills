@@ -9,7 +9,7 @@ Use native accessible tables for straightforward displays. For complex tables co
 | < 100 | Static / client-fetched | Client-side `getSortedRowModel`, `getFilteredRowModel` |
 | 100+ | Server | `manualSorting`, `manualPagination`, `manualFiltering` + TanStack Query |
 
-Always use the server-side approach when data comes from an API — even for small tables that may grow.
+Treat row counts above as examples. Use server operations for partial datasets and access control. Client sorting is appropriate only for a complete, authorized and bounded result.
 
 ---
 
@@ -17,8 +17,8 @@ Always use the server-side approach when data comes from an API — even for sma
 
 Define columns in a separate file. Never inline in the table component.
 
-```ts
-// features/products/components/ProductsTable/columns.ts
+```tsx
+// features/products/components/ProductsTable/columns.tsx
 import { createColumnHelper } from '@tanstack/react-table'
 import type { Product } from '@/features/products/types'
 
@@ -87,7 +87,7 @@ import { useState } from 'react'
 import { useProducts } from '../../hooks/useProducts'
 import { columns } from './columns'
 
-export function ProductsTable() {
+export function ProductsTable({ scope }: { scope: string }) {
   const [sorting, setSorting] = useState<SortingState>([])
   const [pagination, setPagination] = useState<PaginationState>({
     pageIndex: 0,
@@ -96,7 +96,7 @@ export function ProductsTable() {
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([])
   const [rowSelection, setRowSelection] = useState({})
 
-  const { data, isLoading, isPlaceholderData } = useProducts({
+  const { data, isLoading } = useProducts(scope, {
     page: pagination.pageIndex,
     pageSize: pagination.pageSize,
     sortBy: sorting[0]?.id,
@@ -124,9 +124,6 @@ export function ProductsTable() {
     <div>
       <TableToolbar table={table} />
       <div className="relative overflow-x-auto rounded-md border">
-        {isPlaceholderData && (
-          <div className="absolute inset-0 bg-background/60" aria-busy="true" />
-        )}
         <table className="w-full text-sm">
           <thead>
             {table.getHeaderGroups().map(headerGroup => (
@@ -140,9 +137,7 @@ export function ProductsTable() {
                         ? 'ascending'
                         : header.column.getIsSorted() === 'desc'
                           ? 'descending'
-                          : header.column.getCanSort()
-                            ? 'none'
-                            : undefined
+                          : undefined
                     }
                   >
                     {header.isPlaceholder ? null : (
@@ -283,50 +278,7 @@ function TableToolbar({ table }: { table: Table<Product> }) {
 
 ## Part 5 — Export to CSV
 
-```ts
-// src/lib/exportToCsv.ts
-export function exportToCsv<T>(
-  filename: string,
-  rows: T[],
-  columns: { key: keyof T; label: string }[]
-) {
-  const headers = columns.map(c => c.label).join(',')
-  const lines = rows.map(row =>
-    columns.map(c => JSON.stringify(row[c.key] ?? '')).join(',')
-  )
-  const csv = [headers, ...lines].join('\n')
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = `${filename}.csv`
-  link.click()
-  URL.revokeObjectURL(url)
-}
-```
-
-Usage in toolbar:
-```tsx
-const exportColumns = [
-  { key: 'name' as const, label: 'Name' },
-  { key: 'price' as const, label: 'Price' },
-  { key: 'status' as const, label: 'Status' },
-]
-
-<Button
-  onClick={() =>
-    exportToCsv(
-      'products',
-      table.getFilteredRowModel().rows.map(r => r.original),
-      exportColumns
-    )
-  }
->
-  Export CSV
-</Button>
-```
-
----
+Distinguish export of the current page from all matching rows. For all matches, authorize on the server and rerun the scoped filter with bounded streaming or a durable job. Recheck access before download. Allowlist columns, enforce row limits and use a CSV serializer with correct quoting for commas, quotes and line breaks. JSON serialization does not encode CSV correctly. Handle spreadsheet formula interpretation for untrusted values, including leading whitespace and control characters. Prefer typed spreadsheet text cells when reliable literal rendering is required. Test the result with the target reader. Audit the operation without logging records.
 
 ## Part 6 — TanStack Query hook
 
@@ -337,23 +289,22 @@ import { productKeys } from '../api/productKeys'
 import { getProducts } from '../api/products.api'
 import type { ProductTableParams } from '../types'
 
-export function useProducts(params: ProductTableParams) {
+export function useProducts(scope: string, params: ProductTableParams) {
   return useQuery({
-    queryKey: productKeys.table(params),
+    queryKey: productKeys.table(scope, params),
     queryFn: () => getProducts(params),
-    placeholderData: prev => prev, // keeps previous page visible during page change
     staleTime: 1000 * 30,
   })
 }
 ```
 
-Query key factory must include all params that affect the result:
+Use a non-secret visibility scope covering actor, tenant and permission generation. Recreate the table on scope changes to reset row selection. Cancel and remove old private queries. Server authorization remains mandatory on every access. Query keys include the scope and normalized inputs:
 ```ts
 // features/products/api/productKeys.ts
 export const productKeys = {
   all: ['products'] as const,
-  table: (params: ProductTableParams) => ['products', 'table', params] as const,
-  detail: (id: string) => ['products', id] as const,
+  table: (scope: string, params: ProductTableParams) => ['products', scope, 'table', params] as const,
+  detail: (scope: string, id: string) => ['products', scope, 'detail', id] as const,
 }
 ```
 
@@ -386,11 +337,11 @@ function ColumnVisibilityToggle({ table }: { table: Table<any> }) {
 
 ## Anti-patterns
 
-- **Pre-styled table libraries** (MUI DataGrid, AG Grid) — TanStack Table + custom styles only
-- **Client-side sort/filter on server data** — always set `manual: true` for server-fetched tables
+- Replacing an established accessible table library without a demonstrated need
+- Sorting only a partial page when the user expects sorting across all results
 - **Array index as row ID** — always `getRowId: row => row.id`
-- **Missing `aria-sort`** on sortable column headers
-- **Spinner replacing the whole table on page change** — use `isPlaceholderData` overlay, table stays visible
+- **Missing `aria-sort`** on the actively sorted column
+- Retaining previous rows across a permission, account or tenant change
 - **Putting column definitions inline** in the component — always a separate `columns.ts` file
 
 ---
@@ -399,8 +350,8 @@ function ColumnVisibilityToggle({ table }: { table: Table<any> }) {
 
 - [ ] `getRowId` uses a stable unique ID, not array index
 - [ ] `manualSorting`, `manualPagination`, `manualFiltering` all `true` for server data
-- [ ] `placeholderData: prev => prev` on the query
-- [ ] `aria-sort` on every sortable `<th>`
+- [ ] No stale private content after switching identity
+- [ ] `aria-sort` only on the actively sorted header
 - [ ] Loading state uses skeleton rows, not a spinner that replaces the table
 - [ ] Row selection checkboxes have `aria-label`
 - [ ] Column definitions in a separate file

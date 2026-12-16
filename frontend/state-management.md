@@ -7,37 +7,18 @@ This skill defines exactly where state lives, how it is structured, and how it f
 
 ## The State Decision Tree
 
-Before writing any state, answer these questions in order:
+Choose an owner before choosing a library. Preserve existing contracts.
 
-```
-1. Can this be derived from existing state or props?
-   YES → derive it, do not create new state
-   NO  → continue
+| Need | Starting point | Escalate when |
+|---|---|---|
+| Derived value | Compute from existing state | Memoize measured expensive work |
+| Shareable filters, sort, pagination | Route or URL parameters | Parse and bound query values on the server |
+| Server-owned data | Existing framework loader or Server Component | Client polling, deduplication or optimistic updates justify a query library |
+| Form input | Native form, Actions or local state | Dynamic fields and cross-field validation may justify React Hook Form and Zod |
+| Local interaction | useState or useReducer | Lift to a common owner if siblings need it |
+| Shared client state | Props or a scoped provider | Consider Zustand for independent consumers needing selective subscriptions |
 
-2. Does this state live on the server (data fetched from an API)?
-   YES → TanStack Query
-   NO  → continue
-
-3. Is this form state?
-   YES → React Hook Form + Zod
-   NO  → continue
-
-4. Should this state be in the URL (shareable, bookmarkable, back-button aware)?
-   YES → URL search params (useSearchParams / nuqs)
-   NO  → continue
-
-5. Does more than one feature need this state?
-   YES → Zustand store
-   NO  → continue
-
-6. Do more than two components in the same tree need this state?
-   YES → React Context (with useReducer if logic is complex)
-   NO  → useState in the nearest common ancestor
-```
-
-**Rule:** Choose the simplest option that solves the problem. Never reach for Zustand when `useState` is enough. Never reach for Context when props are enough.
-
----
+Never install a store solely because a value has multiple readers. Keep an explicit lifecycle for drafts copied from server data. Do not mirror the same authoritative response in multiple stores.
 
 ## Layer 1 — Local State (useState / useReducer)
 
@@ -380,7 +361,7 @@ export const useUserStore = create<UserStore>()(
 
 ## Layer 4 — TanStack Query (Server State)
 
-All data that comes from an API is server state. It lives in TanStack Query, never in Zustand or useState.
+The following patterns assume an application that already uses TanStack Query for interactive remote state. Do not add a client query layer to static or server-rendered data by default.
 
 ### Query File Structure
 
@@ -545,7 +526,7 @@ export function UserList() {
 1. Query key factories are mandatory — never inline string arrays
 2. `enabled` guard on every query that depends on a param that might be empty
 3. `staleTime` set explicitly on every query — never rely on global default alone
-4. Mutations always call `invalidateQueries` in `onSettled`, not `onSuccess` — runs even on error
+4. Invalidate on success for confirmed changes. Reconcile on settlement after optimistic writes or ambiguous failures.
 5. Optimistic updates must include a rollback in `onError`
 6. Never store query results in local state (`const [users, setUsers] = useState(queryData)`)
 
@@ -609,7 +590,7 @@ export function useUserFilters(): [UserFilters, (filters: Partial<UserFilters>) 
 
 ## Layer 6 — Form State (React Hook Form + Zod)
 
-All forms use React Hook Form. All validation schemas use Zod. Never use `useState` for form fields.
+For the complex form example below use React Hook Form with Zod. Keep simple forms native when possible.
 
 ```tsx
 // src/features/users/components/CreateUserForm.tsx
@@ -806,15 +787,15 @@ const useUserStore = create((set) => ({
   },
 }))
 
-// RIGHT — TanStack Query for anything from an API
+// One option for an interactive client query
 const { data: users } = useUsers()
 ```
 
-### Never read Zustand state outside React
+### Subscribe to changes when rendering
 ```tsx
 // WRONG — accessing store outside a component (loses reactivity)
 const state = useUIStore.getState()
-if (state.isSidebarOpen) { ... }
+if (state.isSidebarOpen) showPanel()
 
 // RIGHT — use getState only for one-off imperative actions (e.g. in event handlers)
 // For rendering, always use the hook
@@ -833,9 +814,8 @@ const useStore = create(() => ({
 }))
 
 // RIGHT — one store per concern
-const useUIStore = create(...)
-const useCartStore = create(...)
-const useFilterStore = create(...)
+const useUIStore = create(() => ({ sidebar: false }))
+const useCartStore = create(() => ({ items: [] as string[] }))
 ```
 
 ---
@@ -849,10 +829,10 @@ Before shipping any state logic, verify:
 - [ ] No derived state stored — computed inline instead
 - [ ] No `useEffect` used to sync one state from another
 - [ ] TanStack Query keys use the factory pattern
-- [ ] TanStack mutations invalidate in `onSettled`, not `onSuccess`
-- [ ] Zustand store uses `devtools` middleware with action names
+- [ ] Mutations reconcile only affected keys after a confirmed or uncertain write
+- [ ] If using devtools, redact state and restrict instrumentation to development
 - [ ] Zustand consumers use selectors, not full store subscription
-- [ ] Forms use React Hook Form + Zod, never `useState` per field
+- [ ] Each form has one state owner and server validation
 - [ ] URL state used for any filter/sort/page that should be shareable
 - [ ] Context throws if consumed outside its provider
 

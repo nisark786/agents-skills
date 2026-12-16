@@ -284,7 +284,7 @@ export default function UsersError({ error, reset }: ErrorPageProps) {
       <AlertCircle className="h-12 w-12 text-destructive" />
       <h2 className="text-lg font-semibold">Something went wrong</h2>
       <p className="max-w-md text-sm text-muted-foreground">
-        {error.message || "An unexpected error occurred loading this page."}
+        Please try loading this page again.
       </p>
       <Button variant="outline" onClick={reset}>
         Try again
@@ -294,16 +294,13 @@ export default function UsersError({ error, reset }: ErrorPageProps) {
 }
 ```
 
-> **Next.js 16:** `catchError()` from `next/error` is a function-based alternative to a class-component `ErrorBoundary` that correctly handles `notFound()` and `redirect()` without interference. Use it instead of a manual class ErrorBoundary in Next.js 16+.
->
-> ```ts
-> import { catchError } from 'next/error'
-> ```
+See [error handling](error-handling.md) for version-specific component boundaries. Keep unexpected exception text off the page.
 
 ### Built-in offline detection
 
 ```tsx
-// Next.js 16 built-in — no custom hook needed
+'use client'
+// Verify the installed release exposes next/offline.
 import { useOffline } from 'next/offline'
 
 export function OfflineBanner() {
@@ -831,51 +828,7 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 
 ## Layer 12 — Server Actions (Form Navigation)
 
-For forms that navigate after submission — use Server Actions instead of API calls.
-
-```tsx
-// src/features/users/actions/create-user.action.ts
-"use server"
-
-import { redirect } from "next/navigation"
-import { z } from "zod"
-
-import { fail } from "@/lib/action-result"
-import { getServerSession } from "@/features/auth/server/get-server-session"
-import { createUser } from "@/features/users/api/users.api"
-
-const schema = z.object({
-  name: z.string().min(2),
-  email: z.email(),
-  role: z.enum(["admin", "editor", "viewer"]),
-})
-
-export async function createUserAction(formData: FormData) {
-  // Auth check FIRST — before any validation or processing
-  const session = await getServerSession()
-  if (!session) redirect("/login")
-
-  const result = schema.safeParse({
-    name: formData.get("name"),
-    email: formData.get("email"),
-    role: formData.get("role"),
-  })
-
-  if (!result.success) {
-    return fail("Validation failed", z.flattenError(result.error).fieldErrors)
-  }
-
-  let userId: string
-  try {
-    const user = await createUser(result.data)
-    userId = user.id
-  } catch {
-    return fail("Failed to create user. Please try again.")
-  }
-
-  redirect(`/users/${userId}`)  // outside try/catch — redirect throws internally
-}
-```
+For navigation after a mutation follow the [Server Action contract](server-actions.md). Use the returned ID from the authorized service. Check it against the expected type and redirect only to a trusted local route after handling expected errors. A form role is never proof of privilege.
 
 ### Cache invalidation in Server Actions (Next.js 16)
 
@@ -897,7 +850,7 @@ export async function saveUserAction(data: FormData) {
 
 Enable `cacheComponents: true` before using this model on public data. Pair with `cacheTag()` and `revalidateTag()` for granular invalidation.
 
-```ts
+```tsx
 // app/users/page.tsx
 'use cache'
 import { cacheTag } from 'next/cache'

@@ -71,6 +71,15 @@ def package(root: Path, output: Path) -> None:
                 return "](" + relative + fragment + ")"
             target.write_text(LINK.sub(rewrite, content), encoding="utf-8")
 
+def stage_workspace(root: Path, output: Path) -> None:
+    """Stage a shared workspace with a single root instruction file."""
+    output = output.resolve()
+    if output.exists():
+        raise FileExistsError(output)
+    package(root, output / ".agents" / "skills")
+    (output / "AGENTS.md").write_bytes((root / "AGENTS.md").read_bytes())
+
+
 def stage_antigravity(root: Path, output: Path) -> None:
     output = output.resolve()
     if output.exists():
@@ -87,6 +96,9 @@ def stage_antigravity(root: Path, output: Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--antigravity", action="store_true", help="Stage .agents/skills and always-on rule")
+    layouts = parser.add_mutually_exclusive_group()
+    layouts.add_argument("--antigravity", action="store_true", help="Stage .agents/skills and always-on rule")
+    layouts.add_argument("--workspace", action="store_true", help="Stage .agents/skills and root AGENTS.md")
     args = parser.parse_args()
-    (stage_antigravity if args.antigravity else package)(ROOT, args.output)
+    build = stage_antigravity if args.antigravity else stage_workspace if args.workspace else package
+    build(ROOT, args.output)

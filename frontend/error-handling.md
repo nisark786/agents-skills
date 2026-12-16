@@ -113,35 +113,28 @@ export function parseApiError(error: unknown): ApiError {
 
 Catch render errors — JavaScript exceptions that happen during component rendering.
 
-### Next.js 16: `catchError()` for Server Components (preferred)
+### Granular error boundaries
 
-In Next.js 16, use `catchError()` from `next/error` to wrap Server Component subtrees. It respects `notFound()` and `redirect()` without interference — a class-component boundary does not.
+Use a route `error.tsx` for a route segment. With [Next.js 16.3+ catchError](https://nextjs.org/docs/app/api-reference/functions/catchError) use a single fallback in a client module. Render content as children of the resulting boundary. A Server Component can pass its rendered subtree as children. Never render raw exception text.
 
 ```tsx
-import { catchError } from "next/error"
+// components/ProfileBoundary.tsx
+'use client'
+import { catchError, type ErrorInfo } from 'next/error'
 
-import { getUser } from "@/features/users/api/users.api"
-import { ProfileCard } from "@/features/users/components/ProfileCard"
+function ProfileFallback(_props: { label: string }, { retry }: ErrorInfo) {
+  return (
+    <div role="alert">
+      Could not load the profile.
+      <button type="button" onClick={() => retry()}>Try again</button>
+    </div>
+  )
+}
 
-// Wraps a Server Component — errors render the fallback instead of crashing the route
-export default catchError(
-  async function UserProfile({ userId }: { userId: string }) {
-    const user = await getUser(userId)
-    return <ProfileCard user={user} />
-  },
-  function ErrorFallback({ error }: { error: Error }) {
-    return (
-      <div className="rounded-md border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
-        Failed to load profile: {error.message}
-      </div>
-    )
-  },
-)
+export default catchError(ProfileFallback)
 ```
 
-**When to use each:**
-- `catchError()` from `next/error` → Server Component subtrees (Next.js 16+)
-- Class-component `ErrorBoundary` → Client Component subtrees (still required by React for client errors)
+Wrap the section as `<ProfileBoundary label="Profile"><ProfileCard /></ProfileBoundary>`. Use an existing compatible client boundary or route error handler when the installed package lacks this export.
 
 ### Base error boundary (class component — for Client Component subtrees)
 
@@ -542,7 +535,7 @@ export const toast = {
   info: (message: string, description?: string) =>
     sonnerToast.info(message, { description }),
 
-  promise: <T>(
+  promise: <T,>(
     promise: Promise<T>,
     messages: { loading: string; success: string; error: string },
   ) =>
@@ -578,102 +571,17 @@ const handleDelete = (id: string) => {
 
 ## Part 7 — Server Action Error Handling
 
-Server Actions cannot throw to the client — always return a typed result.
-
-```ts
-// src/lib/action-result.ts
-export type ActionResult<T = void> =
-  | { success: true; data: T }
-  | { success: false; error: string; fieldErrors?: Record<string, string[]> }
-
-export function ok<T>(data: T): ActionResult<T> {
-  return { success: true, data }
-}
-
-export function fail(
-  error: string,
-  fieldErrors?: Record<string, string[]>,
-): ActionResult<never> {
-  return { success: false, error, fieldErrors }
-}
-```
-
-```ts
-// src/features/users/actions/create-user.action.ts
-"use server"
-
-import { z } from "zod"
-import { revalidatePath } from "next/cache"
-
-import { createUser } from "@/features/users/api/users.api"
-import { createUserSchema } from "@/features/users/validators"
-import { ActionResult, ok, fail } from "@/lib/action-result"
-import { captureError } from "@/lib/error-tracking"
-import { requireServerSession } from "@/features/auth/server/get-server-session"
-import type { User } from "@/features/users/types"
-
-export async function createUserAction(
-  formData: FormData,
-): Promise<ActionResult<User>> {
-  // 1. Auth check first
-  await requireServerSession()
-
-  // 2. Validate input
-  const result = createUserSchema.safeParse({
-    name: formData.get("name"),
-    email: formData.get("email"),
-    role: formData.get("role"),
-  })
-
-  if (!result.success) {
-    return fail("Validation failed", z.flattenError(result.error).fieldErrors)
-  }
-
-  // 3. Execute
-  try {
-    const user = await createUser(result.data)
-    revalidatePath("/users")
-    return ok(user)
-  } catch (error) {
-    const apiError = parseApiError(error)
-
-    // Map known API errors to user messages
-    if (apiError.isConflict) {
-      return fail("A user with this email already exists.", {
-        email: ["This email is already in use"],
-      })
-    }
-
-    // Log unexpected errors
-    captureError(apiError, { action: "createUserAction" })
-    return fail("Failed to create user. Please try again.")
-  }
-}
-```
+Use the [shared ActionResult and form examples](server-actions.md). Map approved field errors after narrowing the result. Keep the HTTP contract and UI state distinct.
 
 ```tsx
-// In the component that calls the action
-async function handleSubmit(formData: FormData) {
-  const result = await createUserAction(formData)
-
-  if (!result.success) {
-    // Map field errors back to the form
-    if (result.fieldErrors) {
-      Object.entries(result.fieldErrors).forEach(([field, messages]) => {
-        form.setError(field as keyof FormValues, { message: messages[0] })
-      })
-    } else {
-      toast.error(result.error)
-    }
-    return
-  }
-
-  toast.success("User created")
-  router.push(`/users/${result.data.id}`)
+// Inside a component using useActionState(createProduct, null)
+if (state && !state.ok) {
+  const message = state.fieldErrors?.name?.[0] ?? state.message
+  return <p role="alert">{message}</p>
 }
 ```
 
----
+Map unknown write outcomes to a reconciliation message. Keep redirect and invalidation outside a catch for persistence failures. Never log the raw payload or show a database exception to the user.
 
 ## Part 8 — Error Pages
 
@@ -778,7 +686,7 @@ export default function GlobalError({
 
 ## Part 9 — Network Status Detection
 
-Next.js 16 ships `useOffline()` from `next/offline` — SSR-safe, returns `false` on the server. No custom hook needed.
+Use the following client example only if the installed Next.js exports `useOffline`. Offline status is a hint. Still handle failures and retries.
 
 ```tsx
 // src/components/shared/offline-banner.tsx
@@ -805,7 +713,7 @@ export function OfflineBanner() {
 }
 ```
 
-> **`useOffline()` from `next/offline` replaces any custom `useOnlineStatus` hook.** It returns `false` on the server (SSR-safe) and `true` on the client when offline. No `window` check needed.
+Retain existing compatible hooks for older releases.
 
 ---
 
@@ -1062,25 +970,9 @@ if (isError) {
 }
 ```
 
-### Never throw from Server Actions
-```tsx
-// WRONG — unhandled throws in Server Actions surface as opaque errors
-export async function createUserAction(data: FormData) {
-  const user = await createUser(data)  // throws — client gets a generic error
-  revalidatePath("/users")
-}
+### Distinguish rejected input from unexpected faults
 
-// RIGHT — always return a typed result
-export async function createUserAction(data: FormData): Promise<ActionResult<User>> {
-  try {
-    const user = await createUser(parseData(data))
-    revalidatePath("/users")
-    return ok(user)
-  } catch (error) {
-    return fail("Failed to create user.")
-  }
-}
-```
+Return a safe typed state for expected errors. Let framework redirects and unexpected faults reach their proper boundaries.
 
 ### Never render error boundaries around entire layouts
 ```tsx
@@ -1114,7 +1006,7 @@ Before marking any feature complete:
 **Boundaries:**
 - [ ] Every route segment has an `error.tsx` sibling
 - [ ] `global-error.tsx` exists at `src/app/`
-- [ ] Server Component subtrees use `catchError()` from `next/error` (Next.js 16+)
+- [ ] Boundaries match the installed router and have a tested recovery path
 - [ ] Client Component subtrees that can fail independently are wrapped in `<ErrorBoundary>`
 - [ ] `captureError` called in every `componentDidCatch` and `error.tsx`
 
@@ -1125,7 +1017,7 @@ Before marking any feature complete:
 - [ ] Stale data shown with a subtle banner instead of wiping the UI
 
 **Server Actions:**
-- [ ] Every action returns `ActionResult<T>` — never throws to client
+- [ ] Expected failures use the shared result contract
 - [ ] `fieldErrors` mapped back to form fields when validation fails
 - [ ] Auth checked first in every action — before any business logic
 

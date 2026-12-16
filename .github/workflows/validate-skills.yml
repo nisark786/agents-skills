@@ -48,6 +48,7 @@ jobs:
       - run: .venv/bin/python examples/postgres-stack/export_openapi.py
       - run: npm ci --ignore-scripts --no-fund
         working-directory: examples/postgres-stack/web
+      - run: python3 scripts/check_actions.py
       - run: npm run generate
         working-directory: examples/postgres-stack/web
       - run: git diff --exit-code -- examples/postgres-stack/openapi.json examples/postgres-stack/web/app/api-types.ts

@@ -1,8 +1,20 @@
 # Agent engineering skills
 
-Version-aware frontend and backend reference library for AI coding agents.
+Start with [AGENTS.md](AGENTS.md). The 18 on-demand skills cover Next.js, FastAPI and cross-layer engineering. Use the [frontend](frontend/index.md) or [backend](backend/index.md) index for manual browsing.
 
-Start with [AGENTS.md](AGENTS.md). For domain-specific material use [frontend/index.md](frontend/index.md) or [backend/index.md](backend/index.md). Discoverable entry points live under skills/; generate portable packages rather than copying raw source directories.
+## Install in a project
+
+From this repository's root, use Python 3.12 to stage a clean workspace for Codex or Antigravity.
+
+```sh
+python3 scripts/package_skills.py --workspace --output dist/workspace
+```
+
+On Windows use `py -3.12` in place of `python3`. In the target project, merge the staged `AGENTS.md` with existing rules and copy the contents of `dist/workspace/.agents/skills/` into `.agents/skills/`. Keep existing customizations. Use only one rule layout. Raw source folders refer to files outside their directory.
+
+Check discovery in your agent. Start with a read-only prompt such as “Use fullstack to plan adding seat availability from a FastAPI schema through the Next.js page. Identify who may change a school's records and give tests for stale and unauthorized writes. Do not edit files.” Then check automatic selection with a small UI-only task. See [installation and verification](docs/packaging.md).
+
+## Core skills
 
 - [Architecture](skills/architecture/SKILL.md)
 - [Frontend](skills/frontend/SKILL.md)
@@ -11,7 +23,7 @@ Start with [AGENTS.md](AGENTS.md). For domain-specific material use [frontend/in
 - [Reliability](skills/reliability/SKILL.md)
 - [Verification](skills/verification/SKILL.md)
 - [Technology radar](docs/technology-radar.md)
-- [Audit report](docs/audit-2026-12-14.md)
+- [Historical audit before these revisions](docs/audit-2026-12-14.md)
 
 Run `python3 scripts/validate_skills.py` and `python3 -m unittest discover -s tests -v`. The structural validator is not a compiler, security audit or behavioral evaluation. Evaluate agent performance with the scenarios in [evaluations](evaluations/scenarios.md).
 
@@ -35,7 +47,7 @@ See [API contract](docs/api-contract.md), [portable packaging](docs/packaging.md
 
 See also the [PostgreSQL and Next.js integration fixture](examples/postgres-stack/README.md).
 
-## Agent installation
+## Alternative rule layout
 
 Generate the Antigravity workspace layout with `python3 scripts/package_skills.py --antigravity --output dist/antigravity`. Review and copy the staged rule and selected skills without overwriting existing project instructions. See [installation guide](docs/packaging.md). The reference applications are optional evidence, not required components of the agent installation.
 

@@ -334,7 +334,7 @@ async def create(data: ..., db: DbSession, background_tasks: BackgroundTasks):
 # RIGHT — create a new session inside the task
 async def some_task() -> None:
     async with AsyncSessionFactory() as db:
-        # do work with fresh session
+        await perform_job(db)
 
 # WRONG — non-idempotent task (double-charges on retry)
 async def charge_card(ctx, user_id, amount):

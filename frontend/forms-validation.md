@@ -1125,17 +1125,11 @@ useEffect(() => {
 
 ## Anti-Patterns
 
-### Never use useState for form fields
-```tsx
-// WRONG — re-renders on every keystroke, no validation integration
-const [email, setEmail] = useState("")
-const [password, setPassword] = useState("")
+### Avoid duplicate field ownership
 
-// RIGHT — React Hook Form, uncontrolled
-const form = useForm({ resolver: zodResolver(schema) })
-```
+A controlled field may use local state. When registering a field with a form library, use its controller or registration API instead of keeping a second copy in component state.
 
-### Never define the schema inside the component
+### Hoist static schemas. Build dynamic schemas from their actual dependencies
 ```tsx
 // WRONG — new schema object created on every render
 function MyForm() {

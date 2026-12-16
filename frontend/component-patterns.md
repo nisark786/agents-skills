@@ -7,14 +7,14 @@ Apply the following composition patterns when they fit existing conventions. Pre
 
 ## The Four Component Tiers
 
-Every component belongs to exactly one tier. Never mix responsibilities across tiers.
+For larger codebases these tiers can clarify ownership. Skip layers with no useful responsibility.
 
 | Tier | Location | Responsibility | Imports from |
 |------|----------|----------------|--------------|
 | **Primitive** | `src/components/ui/` | Single-purpose, unstyled or base-styled (shadcn) | Nothing internal |
 | **Shared** | `src/components/shared/` | Composed from primitives, used in 2+ features | `ui/` only |
 | **Feature** | `src/features/<name>/components/` | Feature-specific UI with business context | `ui/`, `shared/`, own feature |
-| **Page** | `src/app/**/page.tsx` | Orchestrates layout and feature components | Features via `index.ts` |
+| **Page** | `src/app/**/page.tsx` | Orchestrates layout and feature components | Public feature entry points |
 
 **Rule:** imports only flow downward through the tiers. A primitive never imports a shared component. A shared component never imports a feature component. A page never reaches into a feature's internals.
 
@@ -22,21 +22,22 @@ Every component belongs to exactly one tier. Never mix responsibilities across t
 
 ## Component File Structure
 
-Every component follows this exact structure — no exceptions:
+Example for an interactive client component using CVA. Keep server components free of client hooks.
 
 ```tsx
-// 1. External imports (sorted by eslint-plugin-import)
+'use client'
+// 1. External imports
 import { useState } from "react"
 
 import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "@/lib/utils"
-import type { SomeType } from "@/types/some-type"
+
 
 // 2. Variants (CVA) — only if the component has visual variants
 const cardVariants = cva("...", {
-  variants: { ... },
-  defaultVariants: { ... },
+  variants: { variant: { outline: "border", plain: "" } },
+  defaultVariants: { variant: "plain" },
 })
 
 // 3. Props interface — always explicit, never inline
@@ -62,12 +63,14 @@ export function Card({ title, description, className, children, onAction, varian
   // 8. Render
   return (
     <div className={cn(cardVariants({ variant }), className)}>
-      ...
+      <button type="button" aria-expanded={isExpanded} onClick={handleToggle}>{title}</button>
+      {isExpanded && <div>{description}{children}</div>}
+      {onAction && <button type="button" onClick={onAction}>Apply</button>}
     </div>
   )
 }
 
-// 9. Display name — required for all components
+// 9. Optional display name for debugging
 Card.displayName = "Card"
 ```
 
@@ -90,7 +93,7 @@ Card.displayName = "Card"
 
 ## Pattern 1 — Component Variants with CVA
 
-Use CVA for any component that has more than one visual state. Never use ternaries in `className` for multi-variant components.
+Consider CVA when multiple variants and combinations justify a shared API.
 
 ```tsx
 import { cva, type VariantProps } from "class-variance-authority"
@@ -766,23 +769,9 @@ return (
 )
 ```
 
-### Never default export components
-```tsx
-// WRONG — hard to refactor, breaks fast-refresh in some cases
-export default function UserCard() {}
+### Follow framework export conventions
 
-// RIGHT — named export always
-export function UserCard() {}
-```
-
-### Never use `React.FC` or `React.FunctionComponent`
-```tsx
-// WRONG — FC implicitly adds children prop, hides return type flexibility
-const Card: React.FC<CardProps> = ({ title }) => {}
-
-// RIGHT — plain function with explicit props
-function Card({ title }: CardProps) {}
-```
+Use the required default exports for Next.js pages, layouts and other special files. Follow project conventions for reusable components. Explicit props work with named functions or React.FC. Declare children when supported.
 
 ### Never spread unknown props onto DOM elements without filtering
 ```tsx

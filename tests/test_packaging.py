@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from scripts.package_skills import package, stage_antigravity, local_links, ROOT
+from scripts.package_skills import package, stage_antigravity, stage_workspace, local_links, ROOT
 
 class PackagingTests(unittest.TestCase):
     def test_portable_references(self):
@@ -24,6 +24,21 @@ class PackagingTests(unittest.TestCase):
                     if link.startswith("references/"):
                         self.assertEqual(len(Path(link).parts), 2)
             self.assertLess(len(list((output / "requirements-engineering" / "references").glob("*.md"))), 15)
+
+    def test_shared_install_is_complete_and_refuses_overwrite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "workspace"
+            stage_workspace(ROOT, output)
+            installed = output / ".agents" / "skills"
+            expected = {p.parent.name for p in ROOT.glob("skills/*/SKILL.md")}
+            self.assertEqual({p.parent.name for p in installed.glob("*/SKILL.md")}, expected)
+            self.assertEqual((output / "AGENTS.md").read_bytes(), (ROOT / "AGENTS.md").read_bytes())
+            self.assertFalse((output / ".agents" / "rules").exists())
+            self.assertTrue(all(f.suffix == ".md" for f in output.rglob("*") if f.is_file()))
+            (output / "AGENTS.md").write_text("keep me")
+            with self.assertRaises(FileExistsError):
+                stage_workspace(ROOT, output)
+            self.assertEqual((output / "AGENTS.md").read_text(), "keep me")
 
     def test_antigravity_stage(self):
         with tempfile.TemporaryDirectory() as tmp:

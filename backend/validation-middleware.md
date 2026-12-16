@@ -340,7 +340,7 @@ File upload endpoints have their own limit via `UploadFile` — see `file-upload
 allow_origins=["https://myapp.com"]  # in source code, can't change per environment
 
 # WRONG — credentials + wildcard
-allow_origins=["*"], allow_credentials=True  # browsers reject this
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True)  # avoid this combination
 
 # WRONG — DB call in middleware
 class MyMiddleware(BaseHTTPMiddleware):

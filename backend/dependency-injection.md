@@ -1,6 +1,6 @@
 # FastAPI — Dependency Injection
 
-Prescriptive patterns for FastAPI `Depends()`. Every dependency in this project follows these rules — no exceptions.
+Select the FastAPI dependency lifecycle that matches resource ownership and the installed release.
 
 ---
 
@@ -211,13 +211,13 @@ Inject repositories into services, services into routers via `Depends`. Never in
 # app/features/users/router.py
 from typing import Annotated
 from fastapi import Depends
-from app.shared.dependencies import DbSession
+from app.shared.dependencies import DbSession, CurrentUser
 from app.features.users.repository import UserRepository
 from app.features.users.service import UserService
 
 
-def get_user_service(db: DbSession) -> UserService:
-    return UserService(UserRepository(db))
+def get_user_service(db: DbSession, actor: CurrentUser) -> UserService:
+    return UserService(UserRepository(db), actor=actor)
 
 
 ServiceDep = Annotated[UserService, Depends(get_user_service)]
@@ -228,7 +228,7 @@ async def get_user(user_id: uuid.UUID, service: ServiceDep):
     return await service.get_user(user_id)
 ```
 
-**Rule:** `get_user_service` takes `DbSession` (not raw `AsyncSession`) so the session lifecycle is managed by `get_db`. The service never touches the session directly — it only calls repository methods.
+**Rule:** `get_user_service` takes `DbSession` (not raw `AsyncSession`) so the session lifecycle is managed by `get_db`. The request-local service resolves an operation-specific grant for the actor before calling scoped repository methods. Use the same transaction for the grant and write.
 
 ---
 
@@ -274,82 +274,26 @@ Application-specific contract: resolve_tenant(principal, selected_tenant, operat
 
 ## Part 6 — Testing dependencies
 
-### Override for test DB session
+Use the [isolated request session fixtures](testing-patterns.md) for commit/rollback and cleanup. Do not override identity in tests intended to prove authorization.
+
+### Isolated presentation tests
+
+For tests unrelated to the identity chain, inject a synthetic verified principal on the same isolated_app used by the client. A transport client need not have an app attribute. Restore previous overrides in a finally block so concurrent fixtures remain independent. Never treat results from these overrides as proof of authentication or tenant isolation.
 
 ```python
-# tests/conftest.py
 import pytest
-from httpx import AsyncClient, ASGITransport
-from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
-from app.main import create_app
-from app.shared.dependencies import get_db
-
-TEST_DATABASE_URL = "postgresql+asyncpg://user:password@localhost:5432/testdb"
-test_engine = create_async_engine(TEST_DATABASE_URL, echo=False)
-TestSessionFactory = async_sessionmaker(test_engine, expire_on_commit=False)
-
-
-async def get_test_db():
-    async with TestSessionFactory() as session:
-        try:
-            yield session
-            await session.commit()
-        except Exception:
-            await session.rollback()
-            raise
-
-
-@pytest.fixture
-async def client():
-    app = create_app()
-    app.dependency_overrides[get_db] = get_test_db
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
-        yield c
-    app.dependency_overrides.clear()  # always clear after test
-```
-
-### Override for authenticated routes
-
-```python
-# tests/conftest.py (additions)
 from app.shared.dependencies import get_current_active_user
-from app.features.users.model import User, UserRole
-import uuid
-
-
-def make_user_override(role: UserRole = UserRole.USER):
-    """Factory: returns a dependency that injects a fake user."""
-    fake_user = User(
-        id=uuid.uuid4(),
-        email="test@example.com",
-        full_name="Test User",
-        hashed_password="irrelevant",
-        is_active=True,
-        role=role,
-    )
-    async def _override() -> User:
-        return fake_user
-    return _override
-
 
 @pytest.fixture
-def auth_client(client):
-    """Client with a regular user injected."""
-    app = client.app
-    app.dependency_overrides[get_current_active_user] = make_user_override()
-    yield client
-    # get_db override cleared by the client fixture
-
-
-@pytest.fixture
-def admin_client(client):
-    """Client with an admin user injected."""
-    app = client.app
-    app.dependency_overrides[get_current_active_user] = make_user_override(UserRole.ADMIN)
-    yield client
+def presentation_actor(isolated_app, synthetic_principal):
+    original = isolated_app.dependency_overrides.copy()
+    isolated_app.dependency_overrides[get_current_active_user] = lambda: synthetic_principal
+    try:
+        yield synthetic_principal
+    finally:
+        isolated_app.dependency_overrides.clear()
+        isolated_app.dependency_overrides.update(original)
 ```
-
----
 
 ## Anti-patterns
 

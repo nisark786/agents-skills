@@ -12,6 +12,7 @@ def score(rows):
     expected = {(case["id"], mode) for case in CASES for mode in ("baseline", "skills")}
     indexed = {}
     config = None
+    evidence = set()
     for row in rows:
         key = row["case"], row["mode"]
         if key not in expected or key in indexed:
@@ -19,6 +20,9 @@ def score(rows):
         for field in ("host", "model", "settings", "fixture", "reviewer", "evidence"):
             if not isinstance(row[field], str) or not row[field].strip():
                 raise ValueError(f"Missing {field} for {key}")
+        if row["evidence"].strip() in evidence:
+            raise ValueError("Use a distinct trace or artifact anchor for each observation")
+        evidence.add(row["evidence"].strip())
         current = tuple(row[k] for k in ("host", "model", "settings", "fixture"))
         if config is not None and config != current:
             raise ValueError("Do not mix host, model, settings or fixture revision")
@@ -31,7 +35,9 @@ def score(rows):
                 raise ValueError(f"Invalid {name}")
         if set(row["selected"]) - SKILLS:
             raise ValueError("Unknown skill")
-        if key[1] == "baseline" and (row["selected"] or row["rule_active"]):
+        if len(set(row["selected"])) != len(row["selected"]):
+            raise ValueError("Duplicate skill activation entry")
+        if key[1] == "baseline" and (row["selected"] or row["rule_active"] or row["reads"]):
             raise ValueError("Contaminated baseline")
         indexed[key] = row
     if set(indexed) != expected:
@@ -41,7 +47,8 @@ def score(rows):
     for case in CASES:
         run = indexed[case["id"], "skills"]
         selected = set(run["selected"])
-        routing += set(case["required"]) <= selected
+        primary = run["selected"][0] if run["selected"] else "none"
+        routing += primary == case["id"] and set(case["required"]) <= selected
         unwanted += bool(selected & set(case["avoid"]) or (case["id"] == "none" and selected))
         critical += run["critical_failure"]
         inactive += not run["rule_active"]
