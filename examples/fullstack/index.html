@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Local full-stack reference</title>
+<main>
+<h1>My items</h1>
+<p>Local demonstration only. Uses a fixed demo identity, not production authentication.</p>
+<form id="create"><label for="name">Item name</label>
+<input id="name" required maxlength="100"><button>Add item</button></form>
+<p id="status" role="status"></p><ul id="items"></ul>
+</main>
+<script type="module">
+import { api } from "/client.mjs";
+const token = "demo-alice";
+const form = document.querySelector("#create");
+const status = document.querySelector("#status");
+const items = document.querySelector("#items");
+const input = document.querySelector("#name");
+async function refresh() {
+  const data = await api("/api/v1/items", token);
+  items.replaceChildren(...data.map(item => {
+    const li = document.createElement("li");
+    li.textContent = item.name;
+    return li;
+  }));
+}
+form.addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = form.querySelector("button");
+  button.disabled = true;
+  try {
+    await api("/api/v1/items", token, { method: "POST", body: JSON.stringify({name: input.value}) });
+    input.value = "";
+    await refresh();
+    status.textContent = "Item added";
+  } catch (error) { status.textContent = error.message || "Request failed"; }
+  finally { button.disabled = false; }
+});
+refresh().catch(() => { status.textContent = "Could not load items"; });
+</script>
+</html>

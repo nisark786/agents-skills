@@ -22,85 +22,22 @@ Component
 
 ## Layer 1 — The API Client
 
-One axios instance for the entire app. All configuration lives here.
+Prefer a same-origin BFF or same-origin API. A browser-scoped client can send HttpOnly session cookies; it cannot read them. The server must enforce authentication, authorization, CSRF checks and an explicit origin policy. If the API is cross-origin, configure both the exact permitted origin and credentials, and verify cookie policies. Do not forward browser cookies to arbitrary URLs.
 
-```tsx
-// src/lib/api-client.ts
-import axios, {
-  type AxiosError,
-  type AxiosRequestConfig,
-  type AxiosResponse,
-} from "axios"
+```ts
+// src/lib/api-client.ts — browser client only
+import axios from "axios"
 
-import { env } from "@/config/env"
-
-// Better Auth stores tokens in HttpOnly cookies — no localStorage, no manual token reads.
-// withCredentials: true is all that is needed for auth headers to flow on every request.
 export const apiClient = axios.create({
-  baseURL: env.NEXT_PUBLIC_API_URL,
-  headers: { "Content-Type": "application/json" },
+  baseURL: "/api",
   timeout: 15_000,
-  withCredentials: true,  // HttpOnly auth cookies sent automatically on every request
+  withCredentials: true,
 })
-
-// ── Response interceptor ─────────────────────────────────────────────────────
-
-let isRefreshing = false
-let refreshQueue: Array<() => void> = []
-
-function processQueue() {
-  refreshQueue.forEach((resolve) => resolve())
-  refreshQueue = []
-}
-
-apiClient.interceptors.response.use(
-  (response: AxiosResponse) => response,
-  async (error: AxiosError) => {
-    const original = error.config as AxiosRequestConfig & { _retry?: boolean }
-
-    // 401 → attempt token refresh once (Better Auth refreshes via HttpOnly cookie)
-    if (error.response?.status === 401 && !original._retry) {
-      // If already refreshing, queue this request until the refresh completes
-      if (isRefreshing) {
-        return new Promise((resolve) => {
-          refreshQueue.push(() => resolve(apiClient(original)))
-        })
-      }
-
-      original._retry = true
-      isRefreshing = true
-
-      try {
-        // Refresh endpoint reads the HttpOnly refresh cookie — no body token needed
-        await axios.post(
-          `${env.NEXT_PUBLIC_API_URL}/auth/refresh`,
-          {},
-          { withCredentials: true },
-        )
-
-        processQueue()
-        return apiClient(original)
-      } catch {
-        processQueue()
-        if (typeof window !== "undefined") {
-          window.location.href = "/login"
-        }
-        return Promise.reject(error)
-      } finally {
-        isRefreshing = false
-      }
-    }
-
-    return Promise.reject(error)
-  },
-)
 ```
 
-**API client rules:**
-1. Single instance — never create a second `axios.create()` for a different purpose
-2. `withCredentials: true` is the only auth config needed — Better Auth uses HttpOnly cookies, never localStorage
-3. Refresh queue prevents simultaneous 401s from triggering multiple refresh attempts
-4. Timeout set at 15 seconds — adjust per endpoint in the feature function if needed
+No automatic generic refresh for Better Auth. Its SDK manages its own session. For a custom API, implement refresh only against the documented contract in [authentication-patterns.md](authentication-patterns.md). Use one in-flight refresh per browser context, reject all waiting requests on failure, mark each original request before waiting, exclude authentication endpoints and honor cancellation. Coordinate refresh across tabs on the server. A 401 is not permission to replay a non-idempotent mutation. Preserve genuine network errors and avoid unbounded retry loops.
+
+Use request-scoped server clients and allowlisted destinations for SSR; never mutate global headers with a user's credential. Use AbortSignal and request deadlines. Let the browser set multipart Content-Type boundaries. Preserve existing application-specific response/error handling.
 
 ---
 
@@ -110,68 +47,55 @@ Define a typed error class used throughout the entire app.
 
 ```tsx
 // src/lib/api-error.ts
-import type { AxiosError } from "axios"
+import axios from "axios"
 
 interface ApiErrorResponse {
-  message: string
-  code?: string
-  errors?: Record<string, string[]>  // field-level validation errors from server
+  error: { code: string; message: string; field: string | null }
+  request_id: string
 }
-
 export class ApiError extends Error {
-  public readonly status: number
-  public readonly code: string | undefined
-  public readonly fieldErrors: Record<string, string[]>
-
-  constructor(message: string, status: number, code?: string, fieldErrors: Record<string, string[]> = {}) {
-    super(message)
-    this.name = "ApiError"
-    this.status = status
-    this.code = code
-    this.fieldErrors = fieldErrors
-  }
-
-  get isNotFound() {
-    return this.status === 404
-  }
-
-  get isUnauthorized() {
-    return this.status === 401
-  }
-
-  get isForbidden() {
-    return this.status === 403
-  }
-
-  get isValidationError() {
-    return this.status === 422
-  }
-
-  get isServerError() {
-    return this.status >= 500
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly code?: string,
+    public readonly fieldErrors: Record<string, string[]> = {},
+    public readonly requestId?: string,
+    public readonly retryAfter?: string,
+    public readonly authenticate?: string,
+  ) { super(message); this.name = "ApiError" }
+  get isNetworkError() { return this.status === 0 }
+  get isNotFound() { return this.status === 404 }
+  get isUnauthorized() { return this.status === 401 }
+  get isForbidden() { return this.status === 403 }
+  get isConflict() { return this.status === 409 }
+  get isValidationError() { return this.status === 422 }
+  get isRateLimited() { return this.status === 429 }
+  get isServerError() { return this.status >= 500 }
+  get userMessage() {
+    if (this.isNetworkError) return "Check your connection and try again."
+    if (this.isServerError) return "Something went wrong on our end."
+    return this.message
   }
 }
-
 export function parseApiError(error: unknown): ApiError {
+  if (axios.isCancel(error) || (error instanceof Error && error.name === "AbortError")) throw error
   if (error instanceof ApiError) return error
-
-  const axiosError = error as AxiosError<ApiErrorResponse>
-
-  if (axiosError.response) {
-    const { status, data } = axiosError.response
-    return new ApiError(
-      data?.message ?? "An unexpected error occurred",
-      status,
-      data?.code,
-      data?.errors ?? {},
-    )
+  if (!axios.isAxiosError<ApiErrorResponse>(error)) return new ApiError("Request failed", 0)
+  if (!error.response) return new ApiError("No response from server.", 0)
+  const { status, data, headers } = error.response
+  const fields: Record<string, string[]> = Object.create(null)
+  if (status === 422 && typeof data?.error?.field === "string" && typeof data.error.message === "string") {
+    fields[data.error.field] = [data.error.message]
   }
-
-  if (axiosError.request) {
-    return new ApiError("No response from server. Check your connection.", 0)
-  }
-
-  return new ApiError("Failed to send request.", 0)
+  return new ApiError(
+    typeof data?.error?.message === "string" && status < 500 ? data.error.message : "An unexpected error occurred",
+    status,
+    typeof data?.error?.code === "string" ? data.error.code : undefined,
+    fields,
+    typeof data?.request_id === "string" ? data.request_id : undefined,
+    typeof headers["retry-after"] === "string" ? headers["retry-after"] : undefined,
+    typeof headers["www-authenticate"] === "string" ? headers["www-authenticate"] : undefined,
+  )
 }
 ```
 
@@ -760,7 +684,7 @@ import { http, HttpResponse } from "msw"
 it("shows error state when API fails", async () => {
   server.use(
     http.get("*/users", () => {
-      return HttpResponse.json({ message: "Internal server error" }, { status: 500 })
+      return HttpResponse.json({ error: { code: "service_error", message: "Internal server error", field: null }, request_id: "test-request" }, { status: 500 })
     }),
   )
 
@@ -1018,3 +942,10 @@ Before marking any API integration complete, verify:
 - [ ] File uploads use `multipart/form-data` and a longer timeout
 - [ ] Server-side fetches use the same API functions — no duplicate fetch logic
 - [ ] Errors surfaced to users via `ErrorDisplay` or toast — never swallowed
+
+
+## Shared contract
+
+Use the canonical [full-stack API contract](../docs/api-contract.md). Reuse one parser in both skills; do not generate competing error classes. Runtime-check untrusted payloads, preserve cancellation and status/headers, and treat unknown gateway responses as generic failures. Generate client types from the actual backend OpenAPI artifact, not handwritten lookalikes.
+
+Cancellation is control flow: callers must not toast, retry or translate cancelled requests into network failures. Use Retry-After only with bounded retry policy; never log authentication challenge or arbitrary headers.

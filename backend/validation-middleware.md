@@ -109,55 +109,41 @@ _RATE_LIMIT_WINDOW = 60      # seconds
 _RATE_LIMIT_MAX = 100        # requests per window per IP
 _AUTH_RATE_LIMIT_MAX = 5     # stricter for auth endpoints
 
-# Trusted reverse proxy IPs — only trust X-Forwarded-For from these
-_TRUSTED_PROXIES: set[str] = {"127.0.0.1", "::1"}
+# Configure trusted proxy addresses at the ASGI server / ingress.
+# request.client.host must be the normalized client identity from that boundary.
+from redis.exceptions import RedisError
 
-
-def _get_client_ip(request: Request) -> str:
-    """Return real client IP, respecting X-Forwarded-For only from trusted proxies."""
-    if request.client and request.client.host in _TRUSTED_PROXIES:
-        forwarded_for = request.headers.get("X-Forwarded-For")
-        if forwarded_for:
-            return forwarded_for.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
-
+async def increment_window(redis, key: str, seconds: int) -> int:
+    # Redis >= 7: initialize expiry atomically without extending an existing window.
+    async with redis.pipeline(transaction=True) as pipe:
+        pipe.incr(key)
+        pipe.expire(key, seconds, nx=True)
+        count, _ = await pipe.execute()
+    return int(count)
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next) -> Response:
-        client_ip = _get_client_ip(request)
-        is_auth_endpoint = request.url.path.startswith("/auth")
-
+        client_ip = request.client.host if request.client else "unknown"
+        # Configure explicit route classifications at the gateway for production.
+        is_auth_endpoint = any(p in {"auth", "login", "token", "refresh"}
+                               for p in request.url.path.split("/"))
         limit = _AUTH_RATE_LIMIT_MAX if is_auth_endpoint else _RATE_LIMIT_MAX
-        key = f"rate_limit:{client_ip}:{request.url.path if is_auth_endpoint else 'global'}"
-
+        bucket = "auth" if is_auth_endpoint else "global"
+        key = f"rate_limit:{bucket}:{client_ip}"
         try:
-            redis: aioredis.Redis = await get_redis()
-            count: int = await redis.incr(key)
-            if count == 1:
-                await redis.expire(key, _RATE_LIMIT_WINDOW)
-            if count > limit:
-                return JSONResponse(
-                    status_code=429,
-                    headers={
-                        "Retry-After": str(_RATE_LIMIT_WINDOW),
-                        "X-RateLimit-Limit": str(limit),
-                        "X-RateLimit-Remaining": "0",
-                    },
-                    content={
-                        "error": {
-                            "code": "rate_limited",
-                            "message": "Too many requests. Please wait before retrying.",
-                        },
-                        "request_id": getattr(request.state, "request_id", "unknown"),
-                    },
-                )
-            response = await call_next(request)
-            response.headers["X-RateLimit-Limit"] = str(limit)
-            response.headers["X-RateLimit-Remaining"] = str(max(0, limit - count))
-            return response
-        except Exception:
-            # Redis unavailable — fail open (don't block requests)
-            return await call_next(request)
+            redis = await get_redis()
+            count = await increment_window(redis, key, _RATE_LIMIT_WINDOW)
+        except RedisError:
+            # Explicit fail-closed example; use an approved fallback policy for low-risk routes.
+            return JSONResponse(status_code=503, content={"detail": "Rate limiter unavailable"})
+        if count > limit:
+            return JSONResponse(status_code=429, headers={"Retry-After": str(_RATE_LIMIT_WINDOW)},
+                                content={"detail": "Too many requests"})
+        # Never catch downstream exceptions and invoke the application a second time.
+        response = await call_next(request)
+        response.headers["X-RateLimit-Limit"] = str(limit)
+        response.headers["X-RateLimit-Remaining"] = str(max(0, limit - count))
+        return response
 ```
 
 ---
@@ -174,11 +160,11 @@ import redis.asyncio as aioredis
 
 def rate_limit(max_requests: int, window_seconds: int = 60):
     async def _check(request: Request, redis: aioredis.Redis = Depends(get_redis)):
-        client_ip = _get_client_ip(request)
-        key = f"route_rl:{request.url.path}:{client_ip}"
-        count = await redis.incr(key)
-        if count == 1:
-            await redis.expire(key, window_seconds)
+        client_ip = request.client.host if request.client else "unknown"
+        route = request.scope.get("route")
+        route_template = getattr(route, "path", "unmatched")
+        key = f"route_rl:{route_template}:{client_ip}"
+        count = await increment_window(redis, key, window_seconds)
         if count > max_requests:
             raise HTTPException(
                 status_code=429,
@@ -383,3 +369,8 @@ if request.url.scheme == "https":
 - [ ] `RequestSizeLimitMiddleware` registered — 413 on oversized bodies
 - [ ] Middleware registration order documented and correct in `create_app`
 - [ ] `ALLOWED_ORIGINS` and `ALLOWED_HOSTS` come from environment, not code
+
+
+## Production verification gate
+
+Trust forwarded headers only at an explicitly configured proxy boundary that strips client-supplied forwarding headers. Test spoofed headers, concurrent counters, Redis failure, and exactly one downstream invocation. Rate limits must combine identity and network controls for sensitive operations. Enforce request limits on streamed bytes at ingress and application boundaries, not Content-Length alone. CORS is not authorization or CSRF protection. Validate allowed origins and cookie-based write requests independently.

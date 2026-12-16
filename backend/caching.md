@@ -414,3 +414,7 @@ await redis.delete(user_key(user_id))  # immediate invalidation
 - [ ] `[REDIS]` Redis client created as singleton — not reconnected per request
 - [ ] `[REDIS]` `close_redis()` called in lifespan shutdown
 - [ ] In-memory cache (if used) has a `maxsize` to prevent unbounded growth
+
+## Consistency and failure gate
+
+Cache only data for which stale reads are acceptable. Include tenant, resource version and all relevant authorization dimensions in cache keys; never use cache presence as authorization. Invalidate after durable commit; consider outbox-driven invalidation and versioned keys for races. Use TTL jitter, request coalescing, bounded memory and explicit Redis failure behavior. Security/session/rate-limit stores need a separate fail-closed or bounded-degradation policy; do not reuse best-effort cache behavior. Test concurrent read/write/invalidate, cache stampede, tenant isolation, eviction and Redis outage.

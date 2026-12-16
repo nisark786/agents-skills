@@ -855,3 +855,7 @@ Before shipping any state logic, verify:
 - [ ] Forms use React Hook Form + Zod, never `useState` per field
 - [ ] URL state used for any filter/sort/page that should be shareable
 - [ ] Context throws if consumed outside its provider
+
+## SSR and identity isolation gate
+
+Never write request-specific data to a module-global store on the server. For server-seeded or route-scoped Zustand state, instantiate a vanilla store per request/provider, seed client and server consistently, and reset on intended route/user change. RSCs must not read or mutate client stores. A module-level browser store is acceptable only for non-request-specific client state. Persist allowlisted non-sensitive preferences, version persisted schemas and handle hydration. Do not store tokens in Zustand or devtools. TanStack Query or framework loaders own server state; clear user-scoped caches at logout and account switch. [Zustand Next.js guide](https://zustand.docs.pmnd.rs/learn/guides/nextjs).

@@ -141,9 +141,8 @@ export function useNotificationStream() {
     })
 
     es.onerror = () => {
-      es.close()
-      // Browser auto-reconnects via EventSource spec,
-      // but close explicitly to reset state cleanly
+      // EventSource reconnects automatically unless explicitly closed.
+      // Surface degraded status; close only on intentional cleanup or terminal policy.
     }
 
     return () => es.close()
@@ -165,122 +164,68 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
 ---
 
-## Part 3 — WebSocket with Zustand
+## Part 3 — WebSocket lifecycle
 
-For bidirectional real-time communication. Store the socket and all live state in Zustand — never in React state.
-
-### Store
+Use a browser-scoped controller per authenticated subscription, not a global socket shared between unrelated users or rooms. Store serializable UI state separately. The following dependency-free controller is executable TypeScript and illustrates only lifecycle ownership; integrate a validated message schema, authenticated same-origin endpoint and server authorization separately.
 
 ```ts
-// features/chat/store/chatStore.ts
-import { create } from 'zustand'
-import { devtools } from 'zustand/middleware'
-import type { Message } from '../types'
+export function connectRoom(
+  url: string,
+  onMessage: (data: unknown) => void,
+  onStatus: (connected: boolean) => void,
+) {
+  let stopped = false
+  let socket: WebSocket | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let attempts = 0
 
-type ChatStore = {
-  messages: Message[]
-  connected: boolean
-  socket: WebSocket | null
-  connect: (roomId: string) => void
-  disconnect: () => void
-  sendMessage: (content: string) => void
-  addMessage: (message: Message) => void
-}
+  function open() {
+    if (stopped) return
+    const ws = new WebSocket(url)
+    socket = ws
+    ws.onopen = () => {
+      if (stopped || socket !== ws) return
+      onStatus(true)
+    }
+    ws.onmessage = event => {
+      if (stopped || socket !== ws || typeof event.data !== "string") return
+      try { onMessage(JSON.parse(event.data) as unknown) }
+      catch { ws.close(1000, "Invalid message") }
+    }
+    ws.onclose = event => {
+      if (stopped || socket !== ws) return
+      socket = undefined
+      onStatus(false)
+      if (event.code === 1000 || event.code === 1008 || event.code >= 4000) return
+      if (++attempts > 8) return
+      const delay = Math.min(30_000, 1000 * 2 ** (attempts - 1))
+      timer = setTimeout(open, delay * (0.5 + Math.random() * 0.5))
+    }
+  }
 
-// Tracks reconnect delay outside store state to avoid triggering re-renders
-let reconnectDelay = 1000
-
-export const useChatStore = create<ChatStore>()(
-  devtools(
-    (set, get) => ({
-      messages: [],
-      connected: false,
-      socket: null,
-
-      connect: (roomId: string) => {
-        const socket = new WebSocket(
-          `${process.env.NEXT_PUBLIC_WS_URL}/rooms/${roomId}`
-        )
-
-        socket.onopen = () => {
-          reconnectDelay = 1000 // reset on successful connect
-          set({ connected: true }, false, 'chat/connected')
-        }
-
-        socket.onmessage = e => {
-          const message = JSON.parse(e.data) as Message
-          get().addMessage(message)
-        }
-
-        socket.onclose = () => {
-          set({ connected: false, socket: null }, false, 'chat/disconnected')
-          // Exponential backoff: 1s → 2s → 4s → … capped at 30s
-          setTimeout(() => get().connect(roomId), reconnectDelay)
-          reconnectDelay = Math.min(reconnectDelay * 2, 30000)
-        }
-
-        set({ socket }, false, 'chat/socket-set')
-      },
-
-      disconnect: () => {
-        get().socket?.close()
-        set(
-          { socket: null, connected: false, messages: [] },
-          false,
-          'chat/reset'
-        )
-      },
-
-      sendMessage: (content: string) => {
-        const { socket, connected } = get()
-        if (!socket || !connected) return
-        socket.send(JSON.stringify({ type: 'message', content }))
-      },
-
-      addMessage: (message: Message) =>
-        set(
-          state => ({ messages: [...state.messages, message] }),
-          false,
-          'chat/message-added'
-        ),
-    }),
-    { name: 'chat-store' }
-  )
-)
-```
-
-### Component
-
-```tsx
-// features/chat/components/ChatRoom.tsx
-'use client'
-import { useEffect } from 'react'
-import { useChatStore } from '../store/chatStore'
-import { MessageList } from './MessageList'
-import { MessageInput } from './MessageInput'
-import { ConnectionStatus } from './ConnectionStatus'
-
-export function ChatRoom({ roomId }: { roomId: string }) {
-  const connect = useChatStore(s => s.connect)
-  const disconnect = useChatStore(s => s.disconnect)
-  const messages = useChatStore(s => s.messages)
-  const connected = useChatStore(s => s.connected)
-  const sendMessage = useChatStore(s => s.sendMessage)
-
-  useEffect(() => {
-    connect(roomId)
-    return () => disconnect()
-  }, [roomId, connect, disconnect])
-
-  return (
-    <div className="flex h-full flex-col">
-      <ConnectionStatus connected={connected} />
-      <MessageList messages={messages} />
-      <MessageInput onSend={sendMessage} disabled={!connected} />
-    </div>
-  )
+  open()
+  return {
+    send(data: string) {
+      if (stopped || socket?.readyState !== WebSocket.OPEN) return false
+      if (socket.bufferedAmount > 256 * 1024) return false
+      socket.send(data)
+      return true
+    },
+    disconnect() {
+      stopped = true
+      if (timer !== undefined) clearTimeout(timer)
+      if (socket) {
+        socket.onopen = socket.onmessage = socket.onclose = null
+        socket.close()
+        socket = undefined
+      }
+      onStatus(false)
+    },
+  }
 }
 ```
+
+Create the controller inside the owning effect and return disconnect from cleanup. Recreate only on subscription/account change; disconnect on logout. Validate the URL against the configured trusted endpoint (WSS in production); never include reusable credentials. Validate message schemas before state updates, cap history and reconcile missed events. The retry budget above is per controller lifetime; reset deliberately after a stable connection if the product requires it. Test with fake timers and a mock socket: intentional disconnect, pending timer cleanup, stale callbacks, terminal close codes, retry budget and React Strict Mode remount.
 
 ---
 
@@ -352,7 +297,8 @@ export function ConnectionStatus({ connected }: { connected: boolean }) {
 
 For SSE-based features (notifications), use the online status hook:
 ```tsx
-import { useOffline } from 'next/offline'
+// Import the application's tested online-status hook; not a Next.js API.
+import { useOffline } from '@/hooks/use-offline'
 
 export function StreamStatus() {
   const isOffline = useOffline()
@@ -423,3 +369,8 @@ useEffect(() => {
 - [ ] Optimistic updates used for outgoing messages
 - [ ] WebSocket instance stored in Zustand, not React state
 - [ ] Multi-instance deployments use Redis pub/sub or managed service for presence/pub-sub
+
+
+## Production lifecycle gate
+
+Own a connection per authenticated subscription; cancel pending reconnect timers and detach handlers before intentional disconnect or room/account change. Reconnect only when the current connection generation is active, with bounded exponential backoff and jitter. Check readyState before sending, validate incoming payloads at runtime, cap message history and queue size, deduplicate by event ID, and resume from a server cursor where supported. Do not persist credentials in stores or URLs. Match the documented backend endpoint and message envelope; authenticate and authorize server-side. Test React Strict Mode cleanup, logout, stale callbacks, reconnect storms, malformed payloads and missed-event reconciliation.

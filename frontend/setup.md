@@ -3,7 +3,7 @@
 ## Purpose
 This skill sets up a production-grade React frontend project from zero to fully configured. Follow every step in order. Do not skip steps. Each step has a verification checkpoint — confirm it passes before moving to the next.
 
-## Stack (Opinionated — Do Not Deviate)
+## Stack defaults — verify project requirements
 - **Framework**: Next.js 16 (App Router)
 - **Language**: TypeScript (strict mode)
 - **Styling**: Tailwind CSS v4
@@ -13,21 +13,21 @@ This skill sets up a production-grade React frontend project from zero to fully 
 - **Forms**: React Hook Form + Zod
 - **Testing**: Vitest + React Testing Library + Playwright
 - **Linting**: ESLint + Prettier + Husky + lint-staged
-- **Package manager**: pnpm (always)
+- **Package manager**: pnpm for new projects unless existing tooling dictates otherwise
 
 ---
 
 ## Pre-Setup Checklist
 
-Before running any command, confirm these decisions with the user:
+Inspect existing project requirements first; ask only unresolved consequential questions:
 
 1. **Project name** — kebab-case (e.g. `my-app`)
 2. **Deployment target** — Vercel / Docker / static CDN?
-3. **Auth required?** — yes → add Better Auth step; no → skip
+3. **Auth required?** — yes → select one identity authority; no → skip
 4. **API type** — REST, GraphQL, or tRPC?
 5. **Is this a monorepo?** — yes → use Turborepo; no → proceed below
 
-**Environment requirement:** Node.js 20.9+ is required. Verify with `node -v` before proceeding.
+**Environment requirement:** select a maintained Node LTS compatible with the complete locked dependency matrix; verify with `node -v` and package engines/peer dependencies.
 
 If any answer is unknown, use these defaults:
 - Deployment: Vercel
@@ -287,12 +287,7 @@ pnpm add \
 Key version requirements (Dec 2026):
 - `zustand` → v5 (`import { create } from 'zustand'` — named export, no default)
 - `zod` → v4 (error messages use `{ error: "..." }` not `{ message: "..." }`)
-- `typescript` dev dep → v7 (`pnpm add -D typescript@^7.0.0`)
-
-Install TypeScript 7:
-```bash
-pnpm add -D typescript@^7.0.0
-```
+- TypeScript: use the supported compiler selected by the project lockfile and framework peer range. Do not force a major upgrade. For a new scaffold inspect `pnpm view typescript version` and framework support before pinning.
 
 **Checkpoint:** `pnpm tsc --noEmit` still passes.
 
@@ -394,34 +389,7 @@ NEXT_PUBLIC_API_URL=https://your-api.com/api
 
 ## Step 9 — Create the API Client Layer
 
-Create `src/lib/api-client.ts`:
-
-```ts
-import axios, { type AxiosError, type AxiosResponse } from "axios"
-
-import { env } from "@/config/env"
-
-export const apiClient = axios.create({
-  baseURL: env.NEXT_PUBLIC_API_URL,
-  headers: {
-    "Content-Type": "application/json",
-  },
-  timeout: 10_000,
-  withCredentials: true, // Better Auth uses HttpOnly cookies — sent automatically
-})
-
-apiClient.interceptors.response.use(
-  (response: AxiosResponse) => response,
-  (error: AxiosError) => {
-    if (error.response?.status === 401) {
-      if (typeof window !== "undefined") {
-        window.location.href = "/login"
-      }
-    }
-    return Promise.reject(error)
-  },
-)
-```
+Use the single browser client in [api-integration.md](api-integration.md) and the [shared API contract](../docs/api-contract.md). The default same-origin BFF exposes /api and forwards only explicitly permitted routes to the backend; do not blindly forward cookies or arbitrary destinations. Do not add a competing base URL, global login redirect interceptor or generic token refresh endpoint. Generate types from the backend OpenAPI artifact and validate the selected runtime contract. Server-side requests must have request-local credentials and allowlisted upstreams.
 
 ---
 
@@ -568,14 +536,14 @@ Add to `package.json` scripts:
 
 ## Step 12 — Update package.json Scripts
 
-Update `next.config.ts` to enable React Compiler and TypeScript 7 CLI:
+Update `next.config.ts` only with supported, measured compiler options:
 
 ```ts
 import type { NextConfig } from "next"
 
 const nextConfig: NextConfig = {
   reactCompiler: true,       // stable in Next.js 16 — automatic memoization
-  useTypeScriptCli: true,    // use TypeScript 7 CLI — 10x faster type checking in builds
+  // Enable optional TypeScript CLI integration only if supported by this installed Next.js version.
   images: {
     remotePatterns: [],      // use remotePatterns — images.domains is deprecated
   },
@@ -665,3 +633,8 @@ Rule: **other features and pages import only from `index.ts`** — never from in
 5. **Never skip the `index.ts` barrel** in a feature — it enforces the public API boundary
 6. **Never mix Tailwind classes with inline styles** — pick one
 7. **Never import a feature from another feature** — shared logic goes to `src/lib/` or `src/hooks/`
+
+
+## Version compatibility gate
+
+Use a maintained Node LTS that satisfies every selected dependency's engines field; align local, CI and image runtime versions. Verify Next.js, React, TypeScript, MSW and test-runner peer dependencies before upgrading. A versioned lockfile and successful typecheck/build/test matrix are required; optional compiler flags and canary features must not be assumed stable.

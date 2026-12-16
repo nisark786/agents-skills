@@ -102,22 +102,8 @@ class BaseRepository(Generic[ModelT]):
         )
         return result.scalar_one() > 0
 
-    async def get_or_create(self, defaults: dict[str, Any] | None = None, **kwargs: Any) -> tuple[ModelT, bool]:
-        from sqlalchemy.exc import IntegrityError
-        conditions = [getattr(self.model, k) == v for k, v in kwargs.items()]
-        result = await self._db.execute(select(self.model).where(*conditions))
-        instance = result.scalar_one_or_none()
-        if instance:
-            return instance, False
-        create_kwargs = {**kwargs, **(defaults or {})}
-        try:
-            instance = await self.create(**create_kwargs)
-            return instance, True
-        except IntegrityError:
-            # Another request inserted between our SELECT and INSERT — re-fetch
-            await self._db.rollback()
-            result = await self._db.execute(select(self.model).where(*conditions))
-            return result.scalar_one(), False
+    # Do not add a generic get_or_create that catches all IntegrityError.
+    # Implement conflict handling per concrete repository and unique constraint.
 ```
 
 **Rules:**
@@ -509,3 +495,7 @@ comments: Mapped[list["Comment"]] = relationship(
 - [ ] `[SOFT]` `deleted_at` indexed — queries filtering soft-deleted rows are fast
 - [ ] `[MONGO]` Documents registered in `init_beanie()` call in lifespan
 - [ ] Bulk operations used for >100 records — not individual ORM creates in a loop
+
+## Integrity and pagination gate
+
+Prefer PostgreSQL INSERT ... ON CONFLICT on a specific unique constraint for get-or-create. Use PostgreSQL insert(...).on_conflict_do_nothing(constraint=the_named_unique_constraint).returning(...) and re-read only on that targeted conflict at READ COMMITTED. Other constraint errors propagate; at stricter isolation retry the whole unit of work when appropriate. If using a savepoint, inspect SQLSTATE 23505 and the exact constraint name using the installed driver; fail closed if classification is unavailable. Use tenant/ownership predicates on every CRUD path, including counts, exports and soft deletes. Validate filter/sort allowlists; use deterministic keyset ordering including a unique tie-breaker, signed or validated cursor bounds, and maximum page sizes. Test race conditions, rollback of prior changes, cross-tenant access and duplicate ordering keys.

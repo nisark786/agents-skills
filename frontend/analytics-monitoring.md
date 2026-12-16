@@ -125,7 +125,7 @@ export function initPostHog() {
     capture_pageview: false,     // manual — Next.js router handles navigation
     capture_pageleave: true,
     autocapture: false,          // explicit tracking only
-    persistence: 'memory',       // GDPR-safe; switch to 'localStorage' after consent
+    persistence: 'memory',       // Reduces persistence; does not establish consent or legal compliance
   })
 }
 ```
@@ -145,7 +145,7 @@ export function PostHogProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => { initPostHog() }, [])
 
   useEffect(() => {
-    posthog.capture('$pageview', { $current_url: window.location.href })
+    posthog.capture('$pageview', { $current_url: window.location.origin + window.location.pathname })
   }, [pathname, searchParams])
 
   return <>{children}</>
@@ -300,7 +300,7 @@ Rule: Return 503 (not 500) when degraded — uptime monitors treat 5xx as down, 
 
 ---
 
-## Part 7 — Reverse proxy to avoid ad blockers
+## Part 7 — First-party telemetry proxy (respect consent and opt-outs)
 
 ```ts
 // next.config.ts
@@ -348,3 +348,7 @@ Both PostHog and Sentry requests route through your domain. Ad blockers cannot d
 - [ ] `/api/health` returns 503 when any dependency check fails
 - [ ] Feature flags for security/billing gates checked server-side
 - [ ] `captureError` used in all Server Action catch blocks
+
+## Privacy and observability gate
+
+Do not initialize or send optional analytics before the applicable consent/legal-basis decision; storage choice alone does not establish compliance. Respect opt-outs, browser privacy choices and retention/deletion obligations. A first-party proxy must not circumvent consent or deliberate user blocking. Redact tokens, emails, personal data, query strings and request bodies before export; verify Sentry replay masking and scrub URL path parameters as well. Use sampled telemetry, bounded attribute cardinality and SLOs; correlate frontend and backend traces with OpenTelemetry where suitable. Validate consent transitions and that sensitive events are not transmitted.

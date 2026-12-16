@@ -10,7 +10,7 @@ Cloud file uploads for Next.js 16 App Router. Prescriptive patterns for Vercel B
 | **Cloudflare R2** | Self-hosted/Docker (S3-compatible, no egress fees) |
 | **AWS S3** | Already in AWS ecosystem |
 
-**Rule:** Use presigned URLs for all uploads over 4MB — never proxy large files through Next.js.
+**Default:** Use direct-to-storage uploads when body limits, memory or throughput justify them. Verify actual deployment limits; 4MB is not universal.
 
 ---
 
@@ -28,232 +28,26 @@ Need progress tracking?
 
 ---
 
-## Part 1 — Small file upload via Server Action
+## Part 1 — Small uploads
 
-```ts
-// features/avatars/actions/uploadAvatar.ts
-'use server'
-import { put } from '@vercel/blob'
-import { revalidateTag } from 'next/cache'
-import { requireServerSession } from '@/lib/auth'
-import { ok, fail } from '@/lib/action-result'
-import type { ActionResult } from '@/lib/action-result'
+Choose direct application uploads only within measured ingress, framework and hosting body limits (including multipart overhead). Authenticate and authorize before accepting bytes; enforce actual streamed size, validate content, scan and quarantine. Do not make an object public before verification. Use the same intent and availability lifecycle as large uploads.
 
-const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
-const MAX_SIZE = 4 * 1024 * 1024 // 4MB
+## Part 2 — Private direct upload contract
 
-export async function uploadAvatar(
-  _prev: ActionResult,
-  formData: FormData
-): Promise<ActionResult<{ url: string }>> {
-  const session = await requireServerSession()
-  const file = formData.get('avatar')
+The API owns upload intent creation, object keys, provider signing, verification and download authorization. See [backend upload contract](../backend/file-uploads.md). The browser never constructs a storage URL or treats transport success as file availability.
 
-  if (!(file instanceof File)) return fail('No file provided')
-  if (!ALLOWED_TYPES.includes(file.type)) return fail('Must be JPEG, PNG or WebP')
-  if (file.size > MAX_SIZE) return fail('File must be under 4MB')
+Contract (adapt to the actual API and validate response schemas):
+- POST /api/uploads/intents: authenticated, CSRF-protected; accepts filename metadata, declared size and type. Returns opaque intent ID and provider upload instructions with expiry. Restrict the upload destination to the configured provider.
+- Upload bytes with the prescribed method and exact signed headers/fields, without forwarding application credentials.
+- POST /api/uploads/intents/{id}/finalize: authenticated, CSRF-protected, idempotent. Returns pending, rejected or verified status. No client-provided object key or URL.
+- GET /api/uploads/intents/{id}: authorized status lookup. Return an opaque file ID only when verified and available.
+- GET /api/files/{id}: authorized download or short-lived signed redirect.
 
-  let blob: Awaited<ReturnType<typeof put>>
-  try {
-    blob = await put(`avatars/${session.user.id}/${file.name}`, file, {
-      access: 'public',
-      contentType: file.type,
-    })
-  } catch {
-    return fail('Upload failed. Please try again.')
-  }
+Implement cancellation, timeouts, bounded polling and runtime response validation. If finalization is pending, show verification in progress. If rejected, show a safe error. If network status is unknown, reconcile the intent rather than creating duplicate uploads. Use XMLHttpRequest for upload progress only where needed; never expose credentials to the object store.
 
-  await db.user.update({
-    where: { id: session.user.id },
-    data: { avatarUrl: blob.url },
-  })
+## Part 3 — Upload UI
 
-  revalidateTag(`user-${session.user.id}`, 'max')
-  return ok({ url: blob.url })
-}
-```
-
----
-
-## Part 2 — Large file upload with presigned URL + progress
-
-### Route handler — generate presigned URL server-side
-
-```ts
-// app/api/upload/presign/route.ts
-import { createPresignedPost } from '@aws-sdk/s3-presigned-post'
-import { S3Client } from '@aws-sdk/client-s3'
-import { requireServerSession } from '@/lib/auth'
-import { z } from 'zod'
-
-const s3 = new S3Client({ region: process.env.AWS_REGION })
-
-const schema = z.object({
-  filename: z.string().min(1),
-  contentType: z.string().regex(/^(image|video|application)\//),
-  size: z.number().max(100 * 1024 * 1024), // 100MB max
-})
-
-export async function POST(request: Request) {
-  const session = await requireServerSession()
-  const body = schema.safeParse(await request.json())
-  if (!body.success) return Response.json({ error: 'Invalid request' }, { status: 400 })
-
-  const { filename, contentType, size } = body.data
-  const key = `uploads/${session.user.id}/${Date.now()}-${filename}`
-
-  const { url, fields } = await createPresignedPost(s3, {
-    Bucket: process.env.AWS_S3_BUCKET!,
-    Key: key,
-    Conditions: [
-      ['content-length-range', 0, size],
-      ['eq', '$Content-Type', contentType],
-    ],
-    Fields: { 'Content-Type': contentType },
-    Expires: 300, // 5 minutes
-  })
-
-  return Response.json({ url, fields, key })
-}
-```
-
-### Upload hook with progress tracking
-
-```ts
-// features/files/hooks/useFileUpload.ts
-import { useState, useCallback } from 'react'
-
-type UploadState = {
-  progress: number
-  status: 'idle' | 'uploading' | 'done' | 'error'
-  url: string | null
-  error: string | null
-}
-
-export function useFileUpload() {
-  const [state, setState] = useState<UploadState>({
-    progress: 0, status: 'idle', url: null, error: null,
-  })
-
-  const upload = useCallback(async (file: File): Promise<string | null> => {
-    setState({ progress: 0, status: 'uploading', url: null, error: null })
-
-    // 1. Get presigned URL
-    const res = await fetch('/api/upload/presign', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ filename: file.name, contentType: file.type, size: file.size }),
-    })
-    if (!res.ok) {
-      setState(s => ({ ...s, status: 'error', error: 'Failed to get upload URL' }))
-      return null
-    }
-    const { url, fields, key } = await res.json()
-
-    // 2. Upload direct to S3 with progress
-    return new Promise((resolve, reject) => {
-      const formData = new FormData()
-      Object.entries(fields).forEach(([k, v]) => formData.append(k, v as string))
-      formData.append('file', file)
-
-      const xhr = new XMLHttpRequest()
-      xhr.upload.addEventListener('progress', e => {
-        if (e.lengthComputable) {
-          setState(s => ({ ...s, progress: Math.round((e.loaded / e.total) * 100) }))
-        }
-      })
-      xhr.addEventListener('load', () => {
-        if (xhr.status === 204) {
-          const fileUrl = `https://${process.env.NEXT_PUBLIC_S3_BUCKET}.s3.${process.env.NEXT_PUBLIC_AWS_REGION}.amazonaws.com/${key}`
-          setState({ progress: 100, status: 'done', url: fileUrl, error: null })
-          resolve(fileUrl)
-        } else {
-          setState(s => ({ ...s, status: 'error', error: 'Upload failed' }))
-          reject(new Error('Upload failed'))
-        }
-      })
-      xhr.addEventListener('error', () => {
-        setState(s => ({ ...s, status: 'error', error: 'Network error' }))
-        reject(new Error('Network error'))
-      })
-      xhr.open('POST', url)
-      xhr.send(formData)
-    })
-  }, [])
-
-  return { ...state, upload }
-}
-```
-
----
-
-## Part 3 — Upload UI component
-
-```tsx
-// features/files/components/FileUpload.tsx
-'use client'
-import { useCallback } from 'react'
-import { useFileUpload } from '../hooks/useFileUpload'
-
-type FileUploadProps = {
-  accept: string
-  maxSizeMb: number
-  onUpload: (url: string) => void
-  label: string
-}
-
-export function FileUpload({ accept, maxSizeMb, onUpload, label }: FileUploadProps) {
-  const { progress, status, error, upload } = useFileUpload()
-  const [sizeError, setSizeError] = useState<string | null>(null)
-  const displayError = sizeError ?? error
-
-  const handleChange = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
-    setSizeError(null)
-    const file = e.target.files?.[0]
-    if (!file) return
-    if (file.size > maxSizeMb * 1024 * 1024) {
-      setSizeError(`File must be under ${maxSizeMb}MB`)
-      return
-    }
-    const url = await upload(file)
-    if (url) onUpload(url)
-  }, [upload, maxSizeMb, onUpload])
-
-  return (
-    <div>
-      <label htmlFor="file-upload">{label}</label>
-      <input
-        id="file-upload"
-        type="file"
-        accept={accept}
-        onChange={handleChange}
-        disabled={status === 'uploading'}
-        aria-describedby={displayError ? 'file-error' : undefined}
-      />
-      {status === 'uploading' && (
-        <div
-          role="progressbar"
-          aria-valuenow={progress}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          className="mt-2"
-        >
-          <div style={{ width: `${progress}%` }} className="h-2 bg-primary transition-all rounded" />
-          <span className="sr-only">Uploading: {progress}%</span>
-        </div>
-      )}
-      {displayError && (
-        <p id="file-error" role="alert" className="text-destructive text-sm mt-1">
-          {displayError}
-        </p>
-      )}
-      {status === 'done' && (
-        <p className="text-sm text-green-600 mt-1">Upload complete</p>
-      )}
-    </div>
-  )
-}
-```
+The UI state machine is idle → uploading → verifying → available / rejected / cancelled. Report upload-byte progress separately from verification. Use a labelled file input, unique IDs, keyboard accessible cancellation and a status live region. Client MIME and size checks are convenience only. Invoke the success callback with a verified file ID, not a URL. Cancel active requests on unmount or account change and ignore stale completions. Test unmount, retry, failed scan, oversized upload, expired intent and unauthorized status lookup.
 
 ---
 
@@ -348,31 +142,7 @@ if (!isValidType) return fail('Invalid file type')
 
 ## Part 6 — Deleting files
 
-Always delete from storage when removing from DB — never leave orphaned files.
-
-```ts
-// features/avatars/actions/deleteAvatar.ts
-'use server'
-import { del } from '@vercel/blob'
-import { revalidateTag } from 'next/cache'
-import { requireServerSession } from '@/lib/auth'
-import { ok, fail } from '@/lib/action-result'
-import type { ActionResult } from '@/lib/action-result'
-
-export async function deleteAvatar(): Promise<ActionResult> {
-  const session = await requireServerSession()
-  const user = await db.user.findUnique({ where: { id: session.user.id } })
-  if (!user?.avatarUrl) return fail('No avatar to delete')
-
-  await del(user.avatarUrl) // delete from storage first
-  await db.user.update({
-    where: { id: session.user.id },
-    data: { avatarUrl: null },
-  })
-  revalidateTag(`user-${session.user.id}`, 'max')
-  return ok(undefined)
-}
-```
+Authorize by file ID and tenant. In a single database transaction mark the file unavailable and insert a durable cleanup event. A worker deletes the server-owned storage object idempotently, retries transient failures and reconciles orphans. Never delete storage first and then hope the database update succeeds; never accept a caller-provided deletion URL. Invalidate affected cache entries after commit.
 
 ---
 
@@ -404,7 +174,7 @@ All `createPresignedPost`, `PutObjectCommand`, `DeleteObjectCommand` calls work 
 - Trusting `file.type` on the server — validate magic bytes
 - Storing file URLs only in React state — always persist to DB immediately after upload
 - Not deleting from storage on DB delete — always clean up orphaned files
-- Public bucket with predictable key names — always use `userId/timestamp-filename` paths
+- Public bucket with predictable key names — always use `server-generated opaque key` paths
 - No `content-length-range` condition on presigned URL — attackers can upload arbitrarily large files
 
 ---
@@ -419,3 +189,8 @@ All `createPresignedPost`, `PutObjectCommand`, `DeleteObjectCommand` calls work 
 - [ ] Delete action removes from storage before nulling DB field
 - [ ] Storage keys use user-scoped paths, not predictable names
 - [ ] Presigned URL has `content-length-range` condition
+
+
+## Mandatory upload contract
+
+Use the backend upload-intent contract, not client-generated storage keys or public URLs. Presign only an opaque server-issued key in private quarantine; enforce size and content constraints supported by the provider. After upload, call authenticated finalize with the intent ID and wait for verified status; a storage 2xx is not availability. Use an authorized application download URL or short-lived signed GET. Never trust browser MIME metadata or return raw private bucket URLs. R2 and S3 signing capabilities differ: verify against the target provider. Delete by authorized ID, commit a tombstone and schedule durable storage cleanup. Cover cancellation, retries, scan failures, replay and cross-tenant access.

@@ -35,277 +35,56 @@ export const stripePromise = loadStripe(process.env.NEXT_PUBLIC_STRIPE_PUBLISHAB
 
 ---
 
-## Part 2 — Hosted Checkout (simplest path)
+## Part 2 — Hosted Checkout
 
-Redirect to Stripe's hosted checkout page. Use for most cases — avoids PCI scope.
-
-```ts
-// features/checkout/actions/createCheckoutSession.ts
-'use server'
-import { stripe } from '@/lib/stripe'
-import { requireServerSession } from '@/lib/auth'
-import { redirect } from 'next/navigation'
-
-export async function createCheckoutSession(priceId: string) {
-  const session = await requireServerSession()
-
-  const checkoutSession = await stripe.checkout.sessions.create({
-    customer_email: session.user.email,
-    mode: 'subscription', // 'payment' for one-time purchases
-    line_items: [{ price: priceId, quantity: 1 }],
-    success_url: `${process.env.NEXT_PUBLIC_APP_URL}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url: `${process.env.NEXT_PUBLIC_APP_URL}/pricing`,
-    metadata: { userId: session.user.id },
-    allow_promotion_codes: true,
-  })
-
-  redirect(checkoutSession.url!) // MUST be outside try/catch — redirect() throws internally
-}
-```
-
-```tsx
-// Pricing page — trigger checkout
-<form action={createCheckoutSession.bind(null, 'price_xxx')}>
-  <button type="submit">Upgrade to Pro</button>
-</form>
-```
-
----
+Prefer hosted checkout when suitable; it reduces payment-data exposure but does not eliminate PCI obligations. Accept a business product/plan identifier, never an unrestricted provider price ID. Authenticate, authorize billing operations for the tenant, validate the request and look up an active server-owned catalog entry (provider account, price, currency, mode, quantity and eligibility). Create a durable pending order and stable operation ID; use a provider idempotency key for checkout creation. Bind provider metadata to that order. Use configured allowlisted success/cancel URLs. Redirect only to the verified provider URL. Grant no entitlement until verified provider state and reconciliation confirm it.
 
 ## Part 3 — Embedded Stripe Elements
 
-Use when you need the payment form inside your own page (not a Stripe redirect).
-
-**Step 1 — Create Payment Intent on the server:**
-
-```ts
-// app/api/checkout/intent/route.ts
-import { stripe } from '@/lib/stripe'
-import { requireServerSession } from '@/lib/auth'
-
-export async function POST(request: Request) {
-  const session = await requireServerSession()
-  const { priceId } = await request.json()
-
-  // Look up price from your DB or Stripe — never trust client-sent amount
-  const price = await stripe.prices.retrieve(priceId)
-  const amount = price.unit_amount!
-
-  const paymentIntent = await stripe.paymentIntents.create({
-    amount,
-    currency: price.currency,
-    metadata: { userId: session.user.id, priceId },
-    automatic_payment_methods: { enabled: true },
-  })
-
-  return Response.json({ clientSecret: paymentIntent.client_secret })
-}
-```
-
-**Step 2 — Render Elements in a Client Component:**
-
-```tsx
-// features/checkout/components/CheckoutPage.tsx
-'use client'
-import { Elements } from '@stripe/react-stripe-js'
-import { stripePromise } from '@/lib/stripe-client'
-import { PaymentForm } from './PaymentForm'
-import { useEffect, useState } from 'react'
-
-export function CheckoutPage({ priceId }: { priceId: string }) {
-  const [clientSecret, setClientSecret] = useState<string | null>(null)
-
-  useEffect(() => {
-    fetch('/api/checkout/intent', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ priceId }),
-    })
-      .then(r => r.json())
-      .then(d => setClientSecret(d.clientSecret))
-  }, [priceId])
-
-  if (!clientSecret) return <div>Loading...</div>
-
-  return (
-    <Elements
-      stripe={stripePromise}
-      options={{
-        clientSecret,
-        appearance: { theme: 'stripe' }, // or 'night' for dark mode
-      }}
-    >
-      <PaymentForm />
-    </Elements>
-  )
-}
-```
-
-**Step 3 — Payment form:**
-
-```tsx
-// features/checkout/components/PaymentForm.tsx
-'use client'
-import { PaymentElement, useStripe, useElements } from '@stripe/react-stripe-js'
-import { useState } from 'react'
-
-export function PaymentForm() {
-  const stripe = useStripe()
-  const elements = useElements()
-  const [error, setError] = useState<string | null>(null)
-  const [processing, setProcessing] = useState(false)
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault()
-    if (!stripe || !elements) return
-
-    setProcessing(true)
-    setError(null)
-
-    const { error } = await stripe.confirmPayment({
-      elements,
-      confirmParams: {
-        return_url: `${window.location.origin}/checkout/success`,
-      },
-    })
-
-    if (error) {
-      // error.message is safe to show — Stripe sanitises it
-      setError(error.message ?? 'Payment failed. Please try again.')
-      setProcessing(false)
-    }
-    // On success, Stripe redirects to return_url automatically
-  }
-
-  return (
-    <form onSubmit={handleSubmit} aria-label="Payment form">
-      <PaymentElement />
-      {error && (
-        <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>
-      )}
-      <button
-        type="submit"
-        disabled={!stripe || processing}
-        aria-disabled={!stripe || processing}
-        className="mt-4 w-full"
-      >
-        {processing ? 'Processing...' : 'Pay now'}
-      </button>
-    </form>
-  )
-}
-```
+Apply the same authorization and catalog policy for PaymentIntent creation; calculate amount and currency on the server from the order. Use the installed SDK's documented client-secret flow; never log secrets, collect raw card data yourself or accept a client-reported payment result. Use idempotent order creation, bounded input and generic failure responses. Test invalid plan, wrong tenant, inactive price, duplicate request and payment failure. Hosted and embedded flows share one billing authority.
 
 ---
 
-## Part 4 — Webhooks (the source of truth)
+## Part 4 — Webhooks and payment reconciliation
 
-**All payment state changes must come through webhooks.** Never trust client-reported success.
+Stripe is the authoritative payment provider; webhook delivery is at-least-once and not ordered. Never grant entitlements from a redirect or solely from a checkout completion event. Use a pinned SDK/API version and check event payload shapes against its changelog (subscription periods and invoice relationships changed in Basil).
 
 ```ts
-// app/api/webhooks/stripe/route.ts
-import Stripe from 'stripe'
+// app/api/webhooks/stripe/route.ts — boundary only
 import { stripe } from '@/lib/stripe'
-import { headers } from 'next/headers'
+import { persistVerifiedEvent } from '@/features/billing/server/inbox'
+// persistVerifiedEvent is an application contract to implement as specified below.
 
-// Must be raw text — JSON.parse breaks the signature
 export async function POST(request: Request) {
-  const body = await request.text()
-  const headersList = await headers()
-  const sig = headersList.get('stripe-signature')
-
-  if (!sig) return Response.json({ error: 'No signature' }, { status: 400 })
-
-  let event: Stripe.Event
+  const signature = request.headers.get('stripe-signature')
+  if (!signature) return new Response('Invalid signature', { status: 400 })
+  let event
   try {
-    event = stripe.webhooks.constructEvent(body, sig, process.env.STRIPE_WEBHOOK_SECRET!)
+    event = stripe.webhooks.constructEvent(
+      await request.text(), signature, process.env.STRIPE_WEBHOOK_SECRET!,
+    )
   } catch {
-    return Response.json({ error: 'Invalid signature' }, { status: 400 })
+    return new Response('Invalid signature', { status: 400 })
   }
-
   try {
-    switch (event.type) {
-      case 'checkout.session.completed':
-        await handleCheckoutComplete(event.data.object as Stripe.Checkout.Session)
-        break
-      case 'customer.subscription.updated':
-        await handleSubscriptionUpdate(event.data.object as Stripe.Subscription)
-        break
-      case 'customer.subscription.deleted':
-        await handleSubscriptionCancelled(event.data.object as Stripe.Subscription)
-        break
-      case 'invoice.paid':
-        await handleInvoicePaid(event.data.object as Stripe.Invoice)
-        break
-      case 'invoice.payment_failed':
-        await handlePaymentFailed(event.data.object as Stripe.Invoice)
-        break
-    }
-  } catch (error) {
-    // Return 500 so Stripe retries the webhook
-    console.error('Webhook handler error:', error)
-    return Response.json({ error: 'Handler failed' }, { status: 500 })
+    await persistVerifiedEvent(event)
+  } catch {
+    return new Response('Retry later', { status: 503 })
   }
-
-  return Response.json({ received: true })
-}
-
-async function handleCheckoutComplete(session: Stripe.Checkout.Session) {
-  const userId = session.metadata?.userId
-  if (!userId) return
-
-  await db.user.update({
-    where: { id: userId },
-    data: {
-      stripeCustomerId: session.customer as string,
-      subscriptionId: session.subscription as string,
-      plan: 'pro',
-      planStatus: 'active',
-    },
-  })
-}
-
-async function handleSubscriptionUpdate(subscription: Stripe.Subscription) {
-  await db.user.updateMany({
-    where: { subscriptionId: subscription.id },
-    data: {
-      planStatus: subscription.status,
-      planPeriodEnd: new Date(subscription.current_period_end * 1000),
-    },
-  })
-}
-
-async function handleSubscriptionCancelled(subscription: Stripe.Subscription) {
-  await db.user.updateMany({
-    where: { subscriptionId: subscription.id },
-    data: { plan: 'free', planStatus: 'canceled', subscriptionId: null },
-  })
-}
-
-async function handleInvoicePaid(invoice: Stripe.Invoice) {
-  // Fires when a past-due invoice is recovered — restore active status
-  const subscriptionId = typeof invoice.subscription === 'string'
-    ? invoice.subscription
-    : invoice.subscription?.id
-  if (!subscriptionId) return
-  await db.user.updateMany({
-    where: { subscriptionId },
-    data: { planStatus: 'active' },
-  })
-}
-
-async function handlePaymentFailed(invoice: Stripe.Invoice) {
-  const subscriptionId = typeof invoice.subscription === 'string'
-    ? invoice.subscription
-    : invoice.subscription?.id
-  if (!subscriptionId) return
-  await db.user.updateMany({
-    where: { subscriptionId },
-    data: { planStatus: 'past_due' },
-  })
-  // TODO: send payment-failed email
+  return new Response(null, { status: 204 })
 }
 ```
+
+Implement persistVerifiedEvent before shipping:
+- Verify environment/account and bound request size. Insert event ID with a unique constraint into a durable inbox, plus an outbox job in the same transaction. Duplicate ID is a successful no-op; acknowledge only after durable commit.
+- Worker fetches current provider object state as appropriate; serialize transitions per billing aggregate, reject stale updates and make fulfillment idempotent by business object as well as event ID.
+- Handle checkout.session.completed and checkout.session.async_payment_succeeded; check payment_status (paid or valid no_payment_required) and the server-created checkout/order relationship. Support delayed failures. Verify customer, product/price, currency and account before granting entitlement.
+- For subscriptions use actual current subscription status and business policy; handle trials, cancellation, past due, refunds and disputes as applicable. Reconcile periodically and alert on backlog or irreconcilable discrepancies.
+- Do not use event timestamps alone as a total ordering guarantee. Keep secrets and payment payloads out of logs.
+
+Test duplicate deliveries, out-of-order events, unpaid checkout, delayed success, worker crash, provider downtime, incorrect account, invalid signatures and API version fixtures.
+
+References: [Stripe webhooks](https://docs.stripe.com/webhooks), [Checkout fulfillment](https://docs.stripe.com/checkout/fulfillment), [Basil subscription periods](https://docs.stripe.com/changelog/basil/2025-03-31/deprecate-subscription-current-period-start-and-end).
 
 ---
 
@@ -465,7 +244,7 @@ pnpm dlx stripe trigger invoice.payment_failed
 - [ ] `STRIPE_WEBHOOK_SECRET` set in all environments
 - [ ] Webhook handler reads body with `request.text()` (not `.json()`)
 - [ ] `constructEvent()` verifies signature before processing
-- [ ] All 5 key webhook events handled: `checkout.session.completed`, `subscription.updated`, `subscription.deleted`, `invoice.paid`, `invoice.payment_failed`
+- [ ] Required payment events handled, including delayed success; durable inbox, deduplication and reconciliation tested
 - [ ] Webhook handler returns 500 on processing error (triggers Stripe retry)
 - [ ] Subscription status read from DB, not Stripe API
 - [ ] `redirect()` outside `try/catch` in all Server Actions

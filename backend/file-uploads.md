@@ -183,143 +183,19 @@ async def upload_image(
 
 ---
 
-## Part 4 — [S3] [R2] Presigned URL flow (>= 4 MB)
+## Part 4 — Private direct-to-object-storage uploads
 
-The client uploads directly to S3/R2 — your server never handles the bytes.
+Use an upload-intent state machine: pending → uploaded → verified → available (or rejected/expired).
 
-### Step 1 — Server generates a presigned PUT URL
+1. Authenticate and authorize the uploader. Check tenant quota, allowed content types and maximum declared size. Persist an expiring intent with random server-generated key, owner, tenant, expected size and status.
+2. Sign only that key in a private quarantine bucket/prefix using short-lived credentials. Prefer presigned POST with content-length-range and exact conditions where supported; PUT signatures do not automatically enforce a maximum size. Verify provider capabilities, including R2 differences.
+3. Browser uploads directly and reports only the opaque intent ID. Never accept a caller-provided public URL, storage location or ownership assertion.
+4. Finalize idempotently: lock the intent, verify tenant/owner/status/expiry, HEAD the exact object, enforce actual size, inspect bytes (not MIME metadata), scan malware, reject unsafe archives, and validate checksum where applicable.
+5. Bind verification to an immutable object version or copy to a separate protected key; avoid time-of-check/time-of-use replacement using an unexpired upload URL. Expose the file only after verification succeeds.
+6. Persist the server-derived object reference, not a user URL. Serve through an authorized download endpoint or short-lived signed GET. Use safe Content-Disposition, no-sniff and an isolated origin for untrusted content.
+7. Reconcile expired intents and orphaned objects with a durable job; implement idempotent cleanup and audit events. Never delete an object before committing a database transition that makes it unavailable.
 
-```python
-# app/features/files/service.py
-import uuid
-import aiobotocore.session
-from app.core.config import settings
-from app.shared.file_validation import sanitise_filename
-
-
-async def generate_upload_url(
-    user_id: uuid.UUID,
-    filename: str,
-    content_type: str,
-) -> dict[str, str]:
-    safe_name = sanitise_filename(filename)
-    key = f"{user_id}/{uuid.uuid4()}/{safe_name}"
-
-    # [S3]
-    endpoint_url = None
-    access_key = settings.aws_access_key_id
-    secret_key = settings.aws_secret_access_key
-    region = settings.aws_region
-    bucket = settings.s3_bucket
-
-    # [R2] — override endpoint and credentials
-    # endpoint_url = settings.r2_endpoint
-    # access_key = settings.r2_access_key_id
-    # secret_key = settings.r2_secret_access_key
-    # region = "auto"
-    # bucket = settings.r2_bucket
-
-    session = aiobotocore.session.get_session()
-    async with session.create_client(
-        "s3",
-        region_name=region,
-        aws_access_key_id=access_key,
-        aws_secret_access_key=secret_key,
-        endpoint_url=endpoint_url,  # None for S3, URL for R2
-    ) as client:
-        presigned_url = await client.generate_presigned_url(
-            "put_object",
-            Params={
-                "Bucket": bucket,
-                "Key": key,
-                "ContentType": content_type,
-            },
-            ExpiresIn=900,  # 15 minutes — maximum for uploads
-        )
-
-    # Build the final public URL (after upload completes)
-    # [S3] Always include region — omitting it defaults to us-east-1 and breaks other regions
-    public_url = f"https://{bucket}.s3.{region}.amazonaws.com/{key}"
-    # [R2] public_url = f"https://{settings.r2_public_domain}/{key}"
-
-    return {"upload_url": presigned_url, "key": key, "public_url": public_url}
-```
-
-### Step 2 — Router endpoint to request the presigned URL
-
-```python
-from pydantic import BaseModel
-
-class PresignedUrlRequest(BaseModel):
-    filename: str
-    content_type: str
-    size_bytes: int
-
-
-@router.post("/upload/presigned")
-async def request_presigned_url(
-    current_user: CurrentUser,
-    body: PresignedUrlRequest,
-):
-    ALLOWED = ["image/jpeg", "image/png", "image/webp", "video/mp4", "application/pdf"]
-    if body.content_type not in ALLOWED:
-        raise HTTPException(status_code=422, detail="Content type not allowed")
-
-    result = await generate_upload_url(
-        user_id=current_user.id,
-        filename=body.filename,
-        content_type=body.content_type,
-    )
-    return result
-```
-
-### Step 3 — Client performs the upload
-
-```ts
-// Frontend: PUT directly to S3 — never POST to your API
-const { upload_url, public_url } = await api.post('/files/upload/presigned', {
-  filename: file.name,
-  content_type: file.type,
-  size_bytes: file.size,
-})
-
-await fetch(upload_url, {
-  method: 'PUT',
-  body: file,
-  headers: { 'Content-Type': file.type },
-})
-
-// Then save public_url to your database via your API
-await api.post('/files/confirm', { url: public_url, key })
-```
-
-### Step 4 — Server confirms upload
-
-```python
-class ConfirmUploadRequest(BaseModel):
-    key: str
-    url: str
-
-@router.post("/upload/confirm")
-async def confirm_upload(
-    current_user: CurrentUser,
-    body: ConfirmUploadRequest,
-    service: ServiceDep,
-):
-    # Verify the key belongs to this user
-    if not body.key.startswith(f"{current_user.id}/"):
-        raise HTTPException(status_code=403, detail="Key does not belong to user")
-
-    # Optionally: verify the object actually exists in S3
-    # await verify_object_exists(body.key)
-
-    file_record = await service.save_file_record(
-        user_id=current_user.id,
-        key=body.key,
-        url=body.url,
-    )
-    return file_record
-```
+Test cross-tenant confirmation, arbitrary URLs, oversized objects, replay, overwrite after verification, scan failure, expired intent and storage outage. Do not claim upload completion from an HTTP 2xx response from storage alone.
 
 ---
 

@@ -17,8 +17,8 @@ Prescriptive auth patterns for FastAPI. Run the Intake, then follow only the tag
 **Q2 — Refresh token storage?** `[JWT]` only
 > "Where do you store refresh tokens for revocation?"
 
-- Redis (recommended) → use `[REDIS]` tags
-- Database → use `[DB_REFRESH]` tags
+- Redis only with atomic family rotation, durable revocation and documented failure semantics → use `[REDIS]` tags
+- Transactional database (recommended when identity state is in PostgreSQL) → use `[DB_REFRESH]` tags
 
 **Q3 — RBAC?**
 > "Do users have different roles (admin, moderator, user)?"
@@ -36,7 +36,7 @@ Prescriptive auth patterns for FastAPI. Run the Intake, then follow only the tag
 # app/features/users/model.py
 import enum
 from sqlalchemy.orm import Mapped, mapped_column
-from sqlalchemy import String, Boolean, Enum as SAEnum
+from sqlalchemy import String, Boolean, UniqueConstraint, Enum as SAEnum
 from app.shared.base_model import BaseModel
 
 
@@ -48,9 +48,10 @@ class UserRole(str, enum.Enum):
 
 class User(BaseModel):
     __tablename__ = "users"
+    __table_args__ = (UniqueConstraint("oauth_provider", "oauth_sub"),)  # use issuer as provider identity
 
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
-    hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
+    hashed_password: Mapped[str | None] = mapped_column(String(255), nullable=True)  # external-only accounts may lack password
     full_name: Mapped[str] = mapped_column(String(255), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -69,430 +70,109 @@ class User(BaseModel):
 
 ## Part 2 — Security utilities [JWT]
 
+Install compatible releases of PyJWT[crypto] and pwdlib[argon2]. Use the same contract in setup and dependency-injection. Do not use the OAuth resource owner password credentials grant (RFC 9700); a first-party JSON login endpoint is separate.
+
 ```python
-# app/core/security.py
-import uuid
+# app/core/security.py — first-party HS256 example, not an OIDC verifier
 from datetime import UTC, datetime, timedelta
-from typing import Any
-from jose import JWTError, jwt
-from passlib.context import CryptContext
+from uuid import UUID, uuid4
+import jwt
+from jwt.exceptions import InvalidTokenError
+from pwdlib import PasswordHash
 from fastapi import HTTPException, status
 from app.core.config import settings
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-
-CREDENTIALS_EXCEPTION = HTTPException(
-    status_code=status.HTTP_401_UNAUTHORIZED,
-    detail="Could not validate credentials",
-    headers={"WWW-Authenticate": "Bearer"},
-)
-
+pwd_context = PasswordHash.recommended()  # Argon2id for new passwords
+DUMMY_HASH = pwd_context.hash("dummy-password-for-timing")
 
 def hash_password(password: str) -> str:
     return pwd_context.hash(password)
 
-
 def verify_password(plain: str, hashed: str) -> bool:
     return pwd_context.verify(plain, hashed)
 
+def create_access_token(subject: str, session_id: str) -> str:
+    now = datetime.now(UTC)
+    return jwt.encode({
+        "sub": str(UUID(subject)), "sid": str(UUID(session_id)),
+        "iss": settings.jwt_issuer, "aud": settings.jwt_audience,
+        "iat": now, "exp": now + timedelta(minutes=settings.access_token_expire_minutes),
+        "jti": str(uuid4()), "type": "access",
+    }, settings.secret_key, algorithm="HS256")
 
-def create_token(
-    subject: str | Any,
-    token_type: str,
-    expires_delta: timedelta,
-    jti: str | None = None,
-) -> str:
-    expire = datetime.now(UTC) + expires_delta
-    payload = {
-        "sub": str(subject),
-        "exp": expire,
-        "type": token_type,
-        "jti": jti or str(uuid.uuid4()),
-    }
-    return jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
-
-
-def create_access_token(subject: str | Any) -> str:
-    return create_token(
-        subject,
-        "access",
-        timedelta(minutes=settings.access_token_expire_minutes),
-    )
-
-
-def create_refresh_token(subject: str | Any) -> tuple[str, str]:
-    """Returns (token, jti) — store jti for revocation."""
-    jti = str(uuid.uuid4())
-    token = create_token(
-        subject,
-        "refresh",
-        timedelta(days=settings.refresh_token_expire_days),
-        jti=jti,
-    )
-    return token, jti
-
-
-def decode_token(token: str, expected_type: str = "access") -> dict:
+def decode_token(token: str) -> dict:
     try:
-        payload = jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
-        if payload.get("type") != expected_type:
-            raise CREDENTIALS_EXCEPTION
-        if payload.get("sub") is None:
-            raise CREDENTIALS_EXCEPTION
-        return payload
-    except JWTError:
-        raise CREDENTIALS_EXCEPTION
+        claims = jwt.decode(
+            token, settings.secret_key, algorithms=["HS256"],
+            issuer=settings.jwt_issuer, audience=settings.jwt_audience,
+            options={"require": ["sub", "sid", "iss", "aud", "iat", "exp", "jti", "type"]},
+        )
+        if claims["type"] != "access":
+            raise ValueError("wrong token type")
+        UUID(claims["sub"])
+        UUID(claims["sid"])
+        UUID(claims["jti"])
+        return claims
+    except (InvalidTokenError, ValueError, TypeError, AttributeError):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                            detail="Invalid credentials",
+                            headers={"WWW-Authenticate": "Bearer"}) from None
 ```
+
+Configure a unique high-entropy signing key, explicit issuer and audience, a short access lifetime, HTTPS, and key rotation. For multiple independently trusted services, prefer asymmetric signing with allowlisted algorithms and validated keys. For OIDC use a maintained verifier, never this first-party decoder. A JWT is not a session database; check active user and session revocation/authorization version as required by the threat model. Offload memory-hard hashing from async event loops with a bounded thread pool; benchmark concurrency, rate limit and support legacy hash verification plus rehash on login. Never copy claims from an unverified token.
 
 ---
 
-## Part 3 — Auth schemas [JWT]
+## Part 3 — Auth schemas and transport [JWT]
 
-```python
-# app/features/auth/schema.py
-from pydantic import BaseModel, EmailStr
+Distinguish browser sessions from non-browser token clients. Browser login returns a minimal user DTO and sets a Secure, HttpOnly, host-only cookie; refresh and logout use cookie-only credentials, strict Origin/CSRF protection and Cache-Control: no-store. Prefer a same-origin BFF for cross-service tokens. Do not return refresh credentials to browser JavaScript. For a trusted non-browser client, define a separate token response schema and secure storage contract. Never represent a first-party JSON login endpoint as an OAuth password grant.
 
+## Part 4 — Durable session and refresh-token storage [DB_REFRESH / REDIS]
 
-class LoginRequest(BaseModel):
-    email: EmailStr
-    password: str
+Prefer opaque refresh credentials from secrets.token_urlsafe(32) and store only a cryptographic digest. A database-backed implementation needs:
 
+- sessions: UUID primary key, user FK, created_at, absolute/idle expiry, revoked_at, authorization version and optional device metadata.
+- refresh_tokens: unique digest, session FK, parent ID (unique when non-null), issued_at, expires_at, consumed_at. Retain spent token history for the replay detection window.
+- sessions and refresh_tokens are indexed for bounded queries. Expiry cleanup must not erase replay history prematurely.
+- A single transaction owns session lock, active-user check, token consumption and replacement insertion; the session row is the serialization point for rotation and revocation. Acquire locks in the same order everywhere. Do not perform network I/O while holding these locks.
 
-class TokenResponse(BaseModel):
-    access_token: str
-    refresh_token: str
-    token_type: str = "bearer"
+Rotation algorithm (pseudocode; implement against project repository and migration, not a drop-in function):
 
+1. Look up digest without exposing it in logs; reject unknown or expired credentials generically.
+2. Lock its session row (SELECT ... FOR UPDATE). Re-read token and session under the lock. Check user active, authorization version, absolute/idle expiry and revocation.
+3. If the credential was consumed, mark the entire session family revoked, persist a security event and commit before returning unauthorized. Do not raise inside a transaction that would roll back the revocation.
+4. Otherwise create a new random secret, insert its digest with unique parent reference, mark old token consumed, and commit. Return new credentials only after durable success.
+5. A failed commit returns failure, not a token. A lost response followed by replay may require reauthentication; do not silently weaken replay detection.
 
-class RefreshRequest(BaseModel):
-    refresh_token: str
-
-
-class RegisterRequest(BaseModel):
-    email: EmailStr
-    password: str
-    full_name: str
-```
-
----
-
-## Part 4 — Refresh token storage
-
-### [REDIS] Redis-backed refresh tokens
-
-```python
-# app/features/auth/token_store.py
-from app.core.database import get_redis
-from app.core.config import settings
-
-
-async def store_refresh_token(user_id: str, jti: str) -> None:
-    redis = await get_redis()
-    key = f"refresh:{user_id}:{jti}"
-    ttl = settings.refresh_token_expire_days * 86400
-    await redis.setex(key, ttl, "valid")
-
-
-async def is_refresh_token_valid(user_id: str, jti: str) -> bool:
-    redis = await get_redis()
-    return bool(await redis.exists(f"refresh:{user_id}:{jti}"))
-
-
-async def revoke_refresh_token(user_id: str, jti: str) -> None:
-    redis = await get_redis()
-    await redis.delete(f"refresh:{user_id}:{jti}")
-
-
-async def revoke_all_refresh_tokens(user_id: str) -> None:
-    """Logs user out of all devices."""
-    redis = await get_redis()
-    keys = await redis.keys(f"refresh:{user_id}:*")
-    if keys:
-        await redis.delete(*keys)
-```
-
-### [DB_REFRESH] Database-backed refresh tokens
-
-```python
-# app/features/auth/model.py (add to existing models)
-from sqlalchemy.orm import Mapped, mapped_column, relationship
-from sqlalchemy import String, ForeignKey, DateTime
-from app.shared.base_model import BaseModel
-import uuid
-
-
-class RefreshToken(BaseModel):
-    __tablename__ = "refresh_tokens"
-
-    jti: Mapped[str] = mapped_column(String(36), unique=True, index=True, nullable=False)
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
-    )
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-```
-
----
+Redis alternative: require an atomic script or transaction over same-slot keys, family-level replay history, atomic revocation, persistence/failover analysis and fail-closed behavior. Separate EXISTS/SET/DELETE is prohibited. Never use KEYS for logout-all; use an authoritative user/session index or auth version with atomic revocation. Validate behavior under eviction, failover, Redis outage and concurrent use.
 
 ## Part 5 — Auth service [JWT]
 
-```python
-# app/features/auth/service.py
-import uuid
-from fastapi import HTTPException, status
-from app.core.security import (
-    verify_password, hash_password,
-    create_access_token, create_refresh_token, decode_token,
-)
-from app.features.users.repository import UserRepository
-from app.features.users.schema import UserResponse
-from app.features.auth.schema import LoginRequest, TokenResponse, RegisterRequest
-
-# [REDIS]
-from app.features.auth.token_store import (
-    store_refresh_token, is_refresh_token_valid, revoke_refresh_token,
-)
-
-
-class AuthService:
-    def __init__(self, user_repo: UserRepository) -> None:
-        self._user_repo = user_repo
-
-    async def register(self, data: RegisterRequest) -> UserResponse:
-        existing = await self._user_repo.get_by_email(data.email)
-        if existing:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Email already registered",
-            )
-        user = await self._user_repo.create(
-            email=data.email,
-            full_name=data.full_name,
-            hashed_password=hash_password(data.password),
-        )
-        return UserResponse.model_validate(user)
-
-    async def login(self, data: LoginRequest) -> TokenResponse:
-        user = await self._user_repo.get_by_email(data.email)
-        if not user or not verify_password(data.password, user.hashed_password):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Incorrect email or password",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-        if not user.is_active:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Account is disabled",
-            )
-        access_token = create_access_token(str(user.id))
-        refresh_token, jti = create_refresh_token(str(user.id))
-
-        # [REDIS]
-        await store_refresh_token(str(user.id), jti)
-
-        return TokenResponse(access_token=access_token, refresh_token=refresh_token)
-
-    async def refresh(self, refresh_token: str) -> TokenResponse:
-        payload = decode_token(refresh_token, expected_type="refresh")
-        user_id = payload["sub"]
-        jti = payload["jti"]
-
-        # [REDIS] Revocation check
-        if not await is_refresh_token_valid(user_id, jti):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Refresh token revoked or expired",
-            )
-
-        # Rotate: issue new FIRST, store, THEN revoke old
-        # (if store fails, user can retry with original token — not permanently locked out)
-        new_access = create_access_token(user_id)
-        new_refresh, new_jti = create_refresh_token(user_id)
-
-        # [REDIS] 1. Store new token before revoking old
-        await store_refresh_token(user_id, new_jti)
-
-        # [REDIS] 2. Only revoke old after new is safely stored
-        await revoke_refresh_token(user_id, jti)
-
-        return TokenResponse(access_token=new_access, refresh_token=new_refresh)
-
-    async def logout(self, refresh_token: str) -> None:
-        try:
-            payload = decode_token(refresh_token, expected_type="refresh")
-            # [REDIS]
-            await revoke_refresh_token(payload["sub"], payload["jti"])
-        except HTTPException:
-            pass  # already invalid — treat as logged out
-
-    # NOTE — access token denylist [REDIS]:
-    # Short-lived access tokens (≤30 min) are acceptable without a denylist for most apps.
-    # If you need instant access token invalidation on logout, store revoked JTIs in Redis:
-    #   await redis.setex(f"denied_access:{payload['jti']}", access_token_ttl, "1")
-    # Then in decode_token or get_current_user, check:
-    #   if await redis.exists(f"denied_access:{jti}"): raise CREDENTIALS_EXCEPTION
-```
-
----
+- Register: normalize according to the account policy, enforce uniqueness in the database and handle the specific unique-constraint conflict. Verify identity before enabling restricted access. Do not reveal account existence where enumeration would be harmful.
+- Login: use the actual password hash or DUMMY_HASH for nonexistent users; do password verification in a bounded worker thread. Apply account and IP/device-aware rate limits; return a generic credential failure. Check user status and policy, enforce MFA where required, rotate session and commit before issuing credentials.
+- Refresh: execute the rotation algorithm above; re-check the active user and session. Never perform read-then-store-then-delete as separate operations.
+- Logout: revoke the session atomically; for logout-all, revoke every session or increment the authoritative auth version. Define immediate vs bounded access-token invalidation explicitly. Clear browser cookies only according to the transport contract; never claim server revocation succeeded when the store is unavailable.
+- Password change/reset, privilege changes and disabling users must apply the documented session-revocation policy. Use single-use expiring reset credentials, audit without secrets and test concurrent operations.
 
 ## Part 6 — Auth router [JWT]
 
-```python
-# app/features/auth/router.py
-from typing import Annotated
-from fastapi import APIRouter, Depends, status
-from app.shared.dependencies import DbSession, CurrentUser
-from app.features.users.repository import UserRepository
-from app.features.auth.service import AuthService
-from app.features.auth.schema import LoginRequest, RegisterRequest, TokenResponse, RefreshRequest
-from app.features.users.schema import UserResponse
+Expose a first-party JSON login, session lookup, refresh and logout contract; registration is optional (invite-only/admin-created applications must not expose signup). Apply exact content types, body size bounds, generic error DTOs and authentication-specific rate limits. Commit writes before sending success. Use HTTPBearer for an application bearer scheme, or OAuth2AuthorizationCodeBearer for real delegated OAuth. Use 401 with WWW-Authenticate for invalid bearer credentials, 403 for authenticated-but-forbidden operations. Cookie-based mutations additionally require CSRF protection. Access-sensitive operations must validate both resource and tenant ownership. See [dependency injection](dependency-injection.md).
 
-router = APIRouter(tags=["auth"])
+## Part 7 — OIDC login with Google or another provider [OAUTH]
 
+Use a maintained OIDC integration implementing Authorization Code + PKCE (S256), one-time state, nonce, exact registered redirect URIs and token verification (issuer, audience, signature, expiry and nonce). Use Secure/HttpOnly/SameSite cookies for temporary state, never store provider credentials in a signed-but-readable cookie. Configure the provider's actual library version; test callback and state failure.
 
-def get_auth_service(db: DbSession) -> AuthService:
-    return AuthService(UserRepository(db))
+Identify an external account by immutable (issuer, subject) with a database uniqueness constraint. Email is not an identity key: require a verified email when needed for contact, never automatically link or sign into an existing account using only a matching email. If an email collision exists, require authentication/reauthentication into the existing account followed by an explicit linking flow. Check active status even for external login. Use a nullable password hash or separate credential table for external-only users. Store provider tokens only if required, encrypted and narrowly scoped; never return them from callbacks. Complete the application's own session issuance in a committed transaction and redirect to an allowlisted relative URL. Generic callback errors only.
 
+Tests: state/nonce replay, invalid signature/issuer/audience, unverified email, matching-email different subject, disabled user, simultaneous linking, open redirects, cookie leakage, provider outage and callback replay.
 
-AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
-
-
-@router.post(
-    "/register",
-    response_model=UserResponse,
-    status_code=status.HTTP_201_CREATED,
-    summary="Register new user",
-)
-async def register(data: RegisterRequest, service: AuthServiceDep):
-    return await service.register(data)
-
-
-@router.post(
-    "/token",
-    response_model=TokenResponse,
-    summary="Login — get access + refresh tokens",
-)
-async def login(data: LoginRequest, service: AuthServiceDep):
-    return await service.login(data)
-
-
-@router.post(
-    "/refresh",
-    response_model=TokenResponse,
-    summary="Refresh access token",
-)
-async def refresh(data: RefreshRequest, service: AuthServiceDep):
-    return await service.refresh(data.refresh_token)
-
-
-@router.post(
-    "/logout",
-    status_code=status.HTTP_204_NO_CONTENT,
-    summary="Logout — revoke refresh token",
-)
-async def logout(data: RefreshRequest, service: AuthServiceDep) -> None:
-    await service.logout(data.refresh_token)
-
-
-@router.get(
-    "/me",
-    response_model=UserResponse,
-    summary="Get current user",
-)
-async def me(current_user: CurrentUser) -> UserResponse:
-    return UserResponse.model_validate(current_user)
-```
-
----
-
-## Part 7 — OAuth2 with Google [OAUTH]
-
-```python
-# app/core/config.py — add:
-# google_client_id: str
-# google_client_secret: str
-# google_redirect_uri: str = "http://localhost:8000/auth/google/callback"
-
-# app/main.py — add BEFORE including the oauth_router:
-# from starlette.middleware.sessions import SessionMiddleware
-# app.add_middleware(SessionMiddleware, secret_key=settings.secret_key)
-# authlib uses request.session (server-side session) to store the OAuth state parameter
-
-# app/features/auth/oauth.py
-import secrets
-from authlib.integrations.starlette_client import OAuth, OAuthError
-from starlette.requests import Request
-from starlette.responses import RedirectResponse
-from fastapi import APIRouter, HTTPException, status
-from app.core.config import settings
-from app.core.security import create_access_token, create_refresh_token, hash_password
-from app.features.users.repository import UserRepository
-from app.features.auth.service import AuthService
-from app.features.auth.token_store import store_refresh_token  # [REDIS]
-from app.shared.dependencies import DbSession
-
-oauth = OAuth()
-oauth.register(
-    name="google",
-    client_id=settings.google_client_id,
-    client_secret=settings.google_client_secret,
-    server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",
-    client_kwargs={"scope": "openid email profile"},
-)
-
-oauth_router = APIRouter(prefix="/auth", tags=["auth"])
-
-
-@oauth_router.get("/google", summary="Redirect to Google login")
-async def google_login(request: Request):
-    redirect_uri = settings.google_redirect_uri
-    # state parameter prevents CSRF — authlib generates it automatically
-    return await oauth.google.authorize_redirect(request, redirect_uri)
-
-
-@oauth_router.get("/google/callback", summary="Google OAuth callback")
-async def google_callback(request: Request, db: DbSession):
-    try:
-        token = await oauth.google.authorize_access_token(request)
-    except OAuthError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-
-    userinfo = token.get("userinfo")
-    if not userinfo:
-        raise HTTPException(status_code=400, detail="No user info returned from Google")
-
-    repo = UserRepository(db)
-    user = await repo.get_by_email(userinfo["email"])
-
-    if not user:
-        # First OAuth login — create account
-        user = await repo.create(
-            email=userinfo["email"],
-            full_name=userinfo.get("name", ""),
-            hashed_password=hash_password(secrets.token_hex(32)),  # unguessable placeholder; no login path exists
-            is_verified=True,
-            oauth_provider="google",
-            oauth_sub=userinfo["sub"],
-        )
-    else:
-        # Update oauth fields if missing
-        if not user.oauth_sub:
-            await repo.update(user, oauth_provider="google", oauth_sub=userinfo["sub"])
-
-    access_token = create_access_token(str(user.id))
-    refresh_token, jti = create_refresh_token(str(user.id))
-    await store_refresh_token(str(user.id), jti)
-
-    # Redirect to frontend with tokens (or return JSON for SPAs)
-    return {"access_token": access_token, "refresh_token": refresh_token, "token_type": "bearer"}
-```
+References: [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html), [Google OIDC](https://developers.google.com/identity/openid-connect/openid-connect), [OWASP password storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html).
 
 ---
 
 ## Part 8 — RBAC [RBAC]
 
-RBAC is handled entirely via dependencies — never in route handlers or service methods for access control decisions.
+Use dependencies for coarse-grained checks and enforce tenant, object, relationship and operation authorization in the service/data access layer. Default deny.
 
 ```python
 # app/shared/dependencies.py (additions — from dependency-injection.md)
@@ -562,7 +242,7 @@ api_key_header_scheme = APIKeyHeader(name="X-API-Key", auto_error=False)
 def generate_api_key() -> tuple[str, str]:
     """Returns (raw_key, hashed_key). Store only the hash. Send raw to client once."""
     raw = secrets.token_urlsafe(32)
-    hashed = pwd_context.hash(raw)
+    hashed = hash_password(raw)
     return raw, hashed
 
 
@@ -572,11 +252,11 @@ async def verify_api_key(
 ) -> "ApiKey":
     if not api_key:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="API key required")
-    # Load all active keys and verify (use cache for performance)
+    # Look up indexed key ID/prefix; handle collisions explicitly and check status, scope, expiry and tenant.
     from app.features.apikeys.repository import ApiKeyRepository
     repo = ApiKeyRepository(db)
-    db_key = await repo.find_by_prefix(api_key[:8])  # index by first 8 chars
-    if not db_key or not verify_password(api_key, db_key.hashed_key):
+    db_key = await repo.find_by_prefix(api_key[:8])  # enforce unique public key ID or handle collisions
+    if not db_key or not verify_password(api_key, db_key.hashed_key):  # run expensive verification in bounded thread pool
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
     return db_key
 ```
@@ -588,9 +268,9 @@ async def verify_api_key(
 | Rule | Detail |
 |------|--------|
 | Access token TTL | 30 minutes maximum |
-| Refresh token rotation | Rotate on every use — old token invalidated immediately |
-| Refresh token revocation | Redis or DB — never trust a token that isn't in the store |
-| Password hashing | bcrypt, cost factor ≥ 12 (passlib default) |
+| Refresh token rotation | Atomic one-time consumption, replacement and family-level replay detection |
+| Refresh token revocation | Durable authoritative session state; fail closed if unavailable |
+| Password hashing | Argon2id for new credentials; verified legacy hashes may be upgraded after successful authentication |
 | Never log | Tokens, passwords, hashed passwords |
 | Rate limit `/auth/token` | Use slowapi or nginx: max 5 req/min per IP |
 | HTTPS only in production | HSTS header, reject HTTP |
@@ -629,15 +309,19 @@ async def delete_user(user_id: uuid.UUID, user: CurrentUser):
 ## Checklist
 
 - [ ] `[JWT]` Access tokens expire in ≤ 30 minutes
-- [ ] `[JWT]` Refresh tokens have a unique `jti` field
-- [ ] `[REDIS]` Refresh tokens stored in Redis with matching TTL
-- [ ] `[REDIS]` Old refresh token deleted on rotation
-- [ ] `[REDIS]` Logout revokes token in Redis immediately
-- [ ] Passwords hashed with bcrypt (never stored plain)
-- [ ] `is_active` checked on every login
+- [ ] `[JWT]` Opaque refresh credentials have unique digests and parent constraints
+- [ ] `[REDIS]` If Redis selected, family state and replay history survive the documented failure modes
+- [ ] Consumed token history retained; concurrent replay revokes family atomically
+- [ ] Logout revokes authoritative session; access-token invalidation SLA tested
+- [ ] Passwords hashed with Argon2id for new credentials; legacy hash migration tested
+- [ ] `is_active` and session status checked on login, refresh and protected operations
 - [ ] `hashed_password` never appears in any response schema
-- [ ] `/auth/token` rate-limited
+- [ ] Login and refresh rate-limited with account and network signals
 - [ ] `[RBAC]` Role checks via `require_role()` dep — never inline in routes
 - [ ] `[RBAC]` Object-level checks via `can_*()` functions in service layer
-- [ ] `[OAUTH]` State parameter used (authlib handles automatically)
+- [ ] `[OAUTH]` OIDC state, nonce, PKCE, issuer/subject linking and callback security verified
 - [ ] `[APIKEY]` Keys stored hashed — raw key shown only once at creation
+
+## Release gate
+
+Do not ship these illustrative JWT helpers without implementing authoritative sessions, authorization, MFA/recovery policy, secure transport and concurrency tests. For high-entropy API keys, consider a public key ID plus HMAC digest with a rotated server-held key; use constant-time comparison, scope and revocation. No automatic dependency migration without a locked integration test.

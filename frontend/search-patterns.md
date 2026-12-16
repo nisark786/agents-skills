@@ -206,23 +206,24 @@ export function SearchBar() {
 
 ## Part 6 — Result highlighting
 
-Algolia wraps matched terms in `<em>` tags inside `_highlightResult`. Render safely:
+Treat search results and indexed text as untrusted, even when supplied by a search vendor. Never pass raw provider markup to dangerouslySetInnerHTML. Prefer plain-text rendering with explicit match ranges supplied by a trusted parsing layer. Render snippets and fallback text as normal React text, which React escapes.
 
 ```tsx
-// features/search/components/HighlightedText.tsx
-export function HighlightedText({ html }: { html: string }) {
-  return (
-    <span
-      dangerouslySetInnerHTML={{ __html: html }}
-      className="[&_em]:bg-yellow-100 [&_em]:not-italic [&_em]:font-medium"
-    />
-  )
+type Segment = { text: string; matched: boolean }
+
+export function HighlightedText({ segments }: { segments: Segment[] }) {
+  return <span>{segments.map((segment, i) =>
+    segment.matched
+      ? <mark key={i} className="bg-yellow-100 text-black">{segment.text}</mark>
+      : <span key={i}>{segment.text}</span>
+  )}</span>
 }
 
-// Usage in a result row:
-<HighlightedText html={hit._highlightResult?.name?.value ?? hit.name} />
-<HighlightedText html={hit._snippetResult?.description?.value ?? hit.description} />
+// Fallback when verified match ranges are unavailable:
+// <HighlightedText segments={[{ text: hit.name, matched: false }]} />
 ```
+
+If a provider returns markup instead of ranges, use its version-verified safe highlighter or parse and sanitize with a maintained allowlist sanitizer configured for emphasis elements only, no attributes or URLs. Do not implement HTML sanitization with regex. Test hostile indexed markup, malformed markup and plain-text fallbacks. [OWASP XSS prevention](https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html).
 
 ---
 

@@ -112,16 +112,16 @@ Depends(get_current_user, use_cache=False)
 
 ```python
 from fastapi import Security
-from fastapi.security import OAuth2PasswordBearer, APIKeyHeader
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials, APIKeyHeader
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/token")
+bearer_scheme = HTTPBearer()
 api_key_header = APIKeyHeader(name="X-API-Key")
 
 # Use Security() for security schemes — shows in OpenAPI /docs with lock icon
 # Use Depends() for everything else
 
 # [JWT] — Security() shows the Bearer token input in /docs
-async def get_current_user(token: str = Security(oauth2_scheme)) -> User:
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Security(bearer_scheme)) -> User:
     ...
 
 # [APIKEY] — Security() shows the API key input in /docs
@@ -154,8 +154,8 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             raise
 
 
-# Always use this Annotated alias — never raw Depends(get_db)
-DbSession = Annotated[AsyncSession, Depends(get_db)]
+# Always use this Annotated alias — never raw Depends(get_db, scope="function")
+DbSession = Annotated[AsyncSession, Depends(get_db, scope="function")]
 ```
 
 Usage in every router:
@@ -186,118 +186,18 @@ from beanie import Document
 
 ## Part 3 — Auth dependency chain [JWT]
 
-Build the chain so each layer does exactly one thing:
+Canonical first-party bearer flow: cryptographically verify JWT with decode_token from [authentication.md](authentication.md), then check its subject and session ID against the authoritative session and current user state on the primary database. A valid signature alone is not authentication for a revocable session.
 
-```
-oauth2_scheme (extracts token string)
-    ↓
-decode_token (validates JWT signature + expiry)
-    ↓
-get_current_user (loads User from DB)
-    ↓
-get_current_active_user (checks user.is_active)
-    ↓
-require_role("admin") (checks user.role)
-```
+Application-specific integration contract (not a runnable implementation):
+- require_principal(db, claims): look up the session by validated UUID sid and user by validated UUID sub; verify ownership, active account, session revocation, idle/absolute expiry and current authorization version. Fail closed on unavailable identity storage. Use a consistent authorization snapshot appropriate to the operation.
+- HTTPBearer extracts credentials; get_current_user calls decode_token(credentials.credentials), then require_principal. Return a minimal typed principal or a request-local user object. Missing or invalid credentials return 401 with WWW-Authenticate; authenticated forbidden operations return 403.
+- get_current_active_user may reuse the verified principal. require_role checks current permissions, never an unchecked claim. Enforce tenant and object ownership in service/data-access methods.
+- Optional authentication: return anonymous only for absent credentials; if credentials are present but invalid, reject. Never swallow dependency outages as anonymous.
+- Cookie/BFF endpoints use the same authoritative session verification with CSRF protection, not a second identity authority.
 
-```python
-# app/shared/dependencies.py (continued — DbSession defined earlier in this file)
-import uuid
-from typing import Annotated
-from fastapi import Depends, HTTPException, Security, status
-from fastapi.security import OAuth2PasswordBearer
-from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.security import decode_token
-from app.features.users.model import User, UserRole
-from app.features.users.repository import UserRepository
+Use request-local dependencies and function-scoped write transactions as described above. Sensitive mutations must protect authorization invariants against concurrent revocation or privilege changes where required (transactional check, authorization version or explicit lock). Test revoked sessions, mismatched subject/session, disabled accounts, expired credentials, role change, tenant isolation and identity-store outage.
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/token", auto_error=False)
-
-
-async def get_current_user(
-    token: Annotated[str | None, Security(oauth2_scheme)],
-    db: DbSession,
-) -> User:
-    if token is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Not authenticated",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    user_id = decode_token(token)  # raises 401 on invalid/expired token
-    repo = UserRepository(db)
-    user = await repo.get_by_id(uuid.UUID(user_id))
-    if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User not found",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    return user
-
-
-async def get_current_active_user(
-    user: Annotated[User, Depends(get_current_user)],
-) -> User:
-    if not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Account is disabled",
-        )
-    return user
-
-
-def require_role(*roles: UserRole):
-    """Dependency factory — call with required roles, returns a dependency."""
-    async def _check_role(
-        user: Annotated[User, Depends(get_current_active_user)],
-    ) -> User:
-        if user.role not in roles:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Required role: {[r.value for r in roles]}",
-            )
-        return user
-    return _check_role
-
-
-async def get_optional_user(
-    token: Annotated[str | None, Security(oauth2_scheme)],
-    db: DbSession,
-) -> User | None:
-    """Returns User if authenticated, None if not. Never raises 401."""
-    if token is None:
-        return None
-    try:
-        user_id = decode_token(token)
-        repo = UserRepository(db)
-        return await repo.get_by_id(uuid.UUID(user_id))
-    except HTTPException:
-        return None
-
-
-# Annotated aliases — use these in routers, never the raw Depends
-CurrentUser = Annotated[User, Depends(get_current_active_user)]
-AdminUser = Annotated[User, Depends(require_role(UserRole.ADMIN))]
-OptionalCurrentUser = Annotated[User | None, Depends(get_optional_user)]
-```
-
-Usage:
-
-```python
-@router.get("/me")
-async def get_me(user: CurrentUser) -> UserResponse:
-    return UserResponse.model_validate(user)
-
-@router.delete("/{user_id}")
-async def delete_user(user_id: uuid.UUID, admin: AdminUser, db: DbSession):
-    ...
-
-@router.get("/feed")
-async def get_feed(user: OptionalCurrentUser):
-    # Public feed, but personalised if logged in
-    ...
-```
+Keep CurrentUser, AdminUser and OptionalCurrentUser aliases consistent with the project's implementation; no protected route is enabled until this contract is implemented and tested.
 
 ---
 
@@ -356,33 +256,17 @@ async def get_request_id(
     x_request_id: Annotated[str | None, Header(alias="X-Request-ID")] = None,
 ) -> str:
     """Returns existing X-Request-ID header or generates a new UUID."""
-    return x_request_id or str(uuid.uuid4())
+    return str(uuid.uuid4())  # use an already validated ingress ID only when explicitly trusted
 
 
 RequestId = Annotated[str, Depends(get_request_id)]
 ```
 
-### [TENANT] Tenant dependency
+### [TENANT] Authorized tenant dependency
 
-```python
-async def get_tenant_id(
-    x_tenant_id: Annotated[str | None, Header(alias="X-Tenant-ID")] = None,
-) -> str:
-    if not x_tenant_id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="X-Tenant-ID header is required",
-        )
-    return x_tenant_id
+A tenant header is a selection hint, never proof of membership. Authenticate the authoritative principal first. Parse the selected tenant as a UUID, then query active membership and permissions on the primary database. Return a typed authorized tenant context only when the membership and requested operation are allowed. Scope all subsequent queries by that context, including counts, jobs, search and storage. Never return a raw header as authorization.
 
-
-TenantId = Annotated[str, Depends(get_tenant_id)]
-
-# Add to every router that needs tenant isolation:
-@router.get("/", dependencies=[Depends(get_tenant_id)])
-async def list_items(tenant_id: TenantId, service: ServiceDep):
-    return await service.list(tenant_id=tenant_id)
-```
+Application-specific contract: resolve_tenant(principal, selected_tenant, operation, db) must reject missing/invalid selection, inactive membership, wrong tenant and denied operation; fail closed on identity-store outage. For sensitive writes verify permission in the same transaction and protect against concurrent revocation as appropriate. A global administrator exception must be explicit, narrowly scoped and audited. Test forged headers, cross-tenant resource IDs, disabled membership, concurrent revocation and anonymous requests. See [authorization](../skills/authorization/SKILL.md) and the executable reference under examples/postgres-stack.
 
 ---
 
@@ -501,7 +385,7 @@ async def get_me(user: CurrentUser) -> UserResponse:
 
 ## Checklist
 
-- [ ] `DbSession` alias used everywhere — no raw `Depends(get_db)` in routers
+- [ ] `DbSession` alias used everywhere — no raw `Depends(get_db, scope="function")` in routers
 - [ ] All auth deps use `Security()` not `Depends()` for security schemes
 - [ ] `require_role()` factory used for RBAC — no inline role checks in routes
 - [ ] `PaginationParams` class used for all list endpoints
@@ -510,3 +394,7 @@ async def get_me(user: CurrentUser) -> UserResponse:
 - [ ] No I/O inside sync dependencies
 - [ ] `expire_on_commit=False` set on `AsyncSessionFactory`
 - [ ] `[TENANT]` `TenantId` dep on every multi-tenant route
+
+## Transaction and authorization gate
+
+FastAPI ≥0.121.0 supports function-scoped yield dependencies; default request scope may execute cleanup after HTTP success. Use the function-scoped DbSession alias for writes that commit on cleanup, or commit in a service-owned unit of work before returning. Do not mix ownership. Use a separate read/streaming session if the response iterator needs database access; do not hold a request transaction open during network streaming. Test commit failures and rollback, including constraint errors at commit time, and verify the client never sees a false success. An auth dependency must also validate the authoritative session and authorization version when required; the simple bearer decoder is only a cryptographic check. Do not pass sessions into concurrent tasks. [FastAPI yield dependencies](https://fastapi.tiangolo.com/tutorial/dependencies/dependencies-with-yield/).
